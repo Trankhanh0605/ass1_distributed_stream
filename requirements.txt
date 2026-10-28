@@ -1,0 +1,3 @@
+# Distributed Streaming-Based Client-Server Collaboration Application
+# Minimum dependencies - adheres strictly to the rule of using standard raw sockets
+cryptography>=41.0.0
