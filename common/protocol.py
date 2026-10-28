@@ -6,6 +6,7 @@ catches accidental corruption, but is not an authentication mechanism.
 
 from dataclasses import dataclass
 from enum import IntEnum
+import socket
 import struct
 import zlib
 
@@ -83,3 +84,28 @@ def unpack_packet(datagram: bytes) -> Packet:
     except ValueError as exc:
         raise ValueError("unknown message type") from exc
     return Packet(msg_type, sequence, ack, window, datagram[HEADER.size:])
+
+
+def send_tcp_packet(sock: socket.socket, packet: Packet) -> None:
+    """Serialize and send a complete packet over a connected TCP stream socket."""
+    data = pack_packet(packet)
+    sock.sendall(data)
+
+
+def recv_exact(sock: socket.socket, num_bytes: int) -> bytes:
+    """Read exactly num_bytes from a TCP stream socket, or raise ConnectionResetError."""
+    buf = bytearray()
+    while len(buf) < num_bytes:
+        chunk = sock.recv(num_bytes - len(buf))
+        if not chunk:
+            raise ConnectionResetError("Connection closed before reading expected bytes")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def recv_tcp_packet(sock: socket.socket) -> Packet:
+    """Read and decode one complete packet from a TCP stream socket."""
+    header_bytes = recv_exact(sock, HEADER.size)
+    magic, version, kind, sequence, ack, window, length, checksum = HEADER.unpack_from(header_bytes)
+    payload_bytes = recv_exact(sock, length) if length > 0 else b""
+    return unpack_packet(header_bytes + payload_bytes)

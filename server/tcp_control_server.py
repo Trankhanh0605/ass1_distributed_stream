@@ -1,0 +1,207 @@
+"""TCP Control Server managing connection handshakes, authentication, and state."""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import threading
+from typing import Optional
+
+from common.constants import (
+    DEFAULT_BIND_HOST,
+    DEFAULT_TCP_PORT,
+    SOCKET_TIMEOUT,
+    STATUS_ERROR,
+    STATUS_OK,
+)
+from common.protocol import (
+    MsgType,
+    Packet,
+    recv_tcp_packet,
+    send_tcp_packet,
+)
+from server.session_manager import Session, SessionManager
+
+logger = logging.getLogger(__name__)
+
+
+class TCPControlServer:
+    """Multi-threaded TCP server handling authentication and active user tracking."""
+
+    def __init__(
+        self,
+        host: str = DEFAULT_BIND_HOST,
+        port: int = DEFAULT_TCP_PORT,
+        session_manager: Optional[SessionManager] = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.session_manager = session_manager or SessionManager()
+        self._server_socket: Optional[socket.socket] = None
+        self._stopping = threading.Event()
+        self._accept_thread: Optional[threading.Thread] = None
+        self._client_sockets: dict[str, socket.socket] = {}  # username -> socket
+        self._lock = threading.Lock()
+
+    @property
+    def address(self) -> tuple[str, int]:
+        """Return the bound (host, port) address of the listening socket."""
+        if self._server_socket is None:
+            raise RuntimeError("Server is not running")
+        return self._server_socket.getsockname()
+
+    def start(self) -> TCPControlServer:
+        """Bind TCP socket and begin accepting client connections in the background."""
+        self._server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server_socket.bind((self.host, self.port))
+        self._server_socket.listen(128)
+        self._server_socket.settimeout(SOCKET_TIMEOUT)
+        self._stopping.clear()
+
+        self._accept_thread = threading.Thread(
+            target=self._accept_loop, name="tcp-accept-worker", daemon=True
+        )
+        self._accept_thread.start()
+        bound_ip, bound_port = self.address
+        logger.info("TCP Control Server listening on %s:%d", bound_ip, bound_port)
+        return self
+
+    def _accept_loop(self) -> None:
+        """Accept loop running on a background thread."""
+        while not self._stopping.is_set():
+            try:
+                client_sock, client_addr = self._server_socket.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            logger.info("Incoming TCP connection from %s:%d", client_addr[0], client_addr[1])
+            worker = threading.Thread(
+                target=self._handle_client,
+                args=(client_sock, client_addr),
+                daemon=True,
+            )
+            worker.start()
+
+    def _handle_client(self, client_sock: socket.socket, client_addr: tuple[str, int]) -> None:
+        """Handle control channel communication for a single connected client."""
+        client_sock.settimeout(None)
+        username: Optional[str] = None
+        session: Optional[Session] = None
+
+        try:
+            while not self._stopping.is_set():
+                try:
+                    packet = recv_tcp_packet(client_sock)
+                except (ConnectionResetError, BrokenPipeError, EOFError, OSError):
+                    break
+                except ValueError as err:
+                    logger.warning("Malformed packet from %s: %s", client_addr, err)
+                    break
+
+                # 1. Handle Authentication Handshake (AUTH_REQ)
+                if packet.msg_type == MsgType.AUTH_REQ:
+                    try:
+                        req_data = json.loads(packet.payload.decode("utf-8"))
+                        req_username = req_data.get("username", "").strip()
+                        udp_port = int(req_data.get("udp_port", 0))
+
+                        # Register with SessionManager
+                        session = self.session_manager.register(
+                            username=req_username,
+                            udp_port=udp_port,
+                            client_ip=client_addr[0],
+                            tcp_address=client_addr,
+                        )
+                        username = req_username
+
+                        with self._lock:
+                            self._client_sockets[username] = client_sock
+
+                        # Return successful AUTH_RESP
+                        resp_payload = json.dumps({
+                            "status": STATUS_OK,
+                            "token": session.token,
+                            "message": "Authentication successful",
+                        }).encode("utf-8")
+                        send_tcp_packet(client_sock, Packet(MsgType.AUTH_RESP, payload=resp_payload))
+
+                        # Notify all clients of new roster
+                        self.broadcast_user_list()
+                    except Exception as exc:
+                        logger.warning("Auth failure for %s: %s", client_addr, exc)
+                        err_payload = json.dumps({
+                            "status": STATUS_ERROR,
+                            "message": str(exc),
+                        }).encode("utf-8")
+                        send_tcp_packet(client_sock, Packet(MsgType.AUTH_RESP, payload=err_payload))
+                        break
+
+                # 2. Handle Heartbeat Ping
+                elif packet.msg_type == MsgType.HEARTBEAT:
+                    if session:
+                        self.session_manager.update_last_seen(session.token)
+                    send_tcp_packet(client_sock, Packet(MsgType.HEARTBEAT))
+
+                # 3. Handle Graceful Disconnect
+                elif packet.msg_type == MsgType.DISCONNECT:
+                    logger.info("Client '%s' requested disconnect", username or client_addr)
+                    break
+
+        finally:
+            with self._lock:
+                if username and username in self._client_sockets:
+                    del self._client_sockets[username]
+
+            if username:
+                self.session_manager.remove(username)
+                self.broadcast_user_list()
+
+            try:
+                client_sock.close()
+            except Exception:
+                pass
+            logger.info("Closed TCP connection for %s", username or client_addr)
+
+    def broadcast_user_list(self) -> None:
+        """Broadcast updated online roster (MsgType.USER_LIST_UPDATE) to all connected clients."""
+        sessions = self.session_manager.list_sessions()
+        user_list = [
+            {"username": s.username, "ip": s.udp_address[0], "status": "online"}
+            for s in sessions
+        ]
+        payload = json.dumps({"users": user_list}).encode("utf-8")
+        packet = Packet(MsgType.USER_LIST_UPDATE, payload=payload)
+
+        with self._lock:
+            sockets = list(self._client_sockets.values())
+
+        for s in sockets:
+            try:
+                send_tcp_packet(s, packet)
+            except Exception as exc:
+                logger.debug("Failed sending roster update to socket: %s", exc)
+
+    def stop(self) -> None:
+        """Stop TCP listener and close all client connections."""
+        self._stopping.set()
+        with self._lock:
+            for s in self._client_sockets.values():
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            self._client_sockets.clear()
+
+        if self._server_socket:
+            try:
+                self._server_socket.close()
+            except Exception:
+                pass
+
+        if self._accept_thread and self._accept_thread.is_alive():
+            self._accept_thread.join(timeout=1.0)
+        logger.info("TCP Control Server stopped")
