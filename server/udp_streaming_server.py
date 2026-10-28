@@ -17,6 +17,13 @@ import socket
 import threading
 from typing import Callable, Iterable, Optional, Protocol
 
+from common.constants import (
+    CLIENT_UDP_PORT,
+    DEFAULT_HOST,
+    FILE_QUEUE_SIZE,
+    SOCKET_TIMEOUT,
+    UDP_BUFFER_SIZE,
+)
 from common.protocol import MsgType, Packet, pack_packet, unpack_packet
 
 logger = logging.getLogger(__name__)
@@ -99,11 +106,11 @@ class UDPStreamingServer:
 
     def __init__(
         self,
-        host: str = "127.0.0.1",
-        port: int = 0,
+        host: str = DEFAULT_HOST,
+        port: int = CLIENT_UDP_PORT,
         sessions: Optional[SessionRegistry] = None,
         file_handler: Optional[FileHandler] = None,
-        file_queue_size: int = 256,
+        file_queue_size: int = FILE_QUEUE_SIZE,
     ) -> None:
         if sessions is None:
             raise ValueError("a session registry is required")
@@ -120,7 +127,7 @@ class UDPStreamingServer:
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self._socket.bind((host, port))
-            self._socket.settimeout(0.2)
+            self._socket.settimeout(SOCKET_TIMEOUT)
         except Exception:
             self._socket.close()
             raise
@@ -172,7 +179,7 @@ class UDPStreamingServer:
     def _receive_loop(self) -> None:
         while self._running.is_set():
             try:
-                data, address = self._socket.recvfrom(65535)
+                data, address = self._socket.recvfrom(UDP_BUFFER_SIZE)
             except socket.timeout:
                 continue
             except ConnectionResetError:
@@ -240,7 +247,7 @@ class UDPStreamingServer:
     def _run_file_worker(self) -> None:
         while self._running.is_set():
             try:
-                packet, session, address = self._file_queue.get(timeout=0.2)
+                packet, session, address = self._file_queue.get(timeout=SOCKET_TIMEOUT)
             except queue.Empty:
                 continue
             try:

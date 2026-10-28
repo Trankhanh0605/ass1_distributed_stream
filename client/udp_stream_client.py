@@ -12,6 +12,13 @@ import queue
 import socket
 import threading
 
+from common.constants import (
+    CLIENT_UDP_PORT,
+    DEFAULT_BIND_HOST,
+    MESSAGE_QUEUE_SIZE,
+    SOCKET_TIMEOUT,
+    UDP_BUFFER_SIZE,
+)
 from common.protocol import MsgType, Packet, pack_packet, unpack_packet
 
 logger = logging.getLogger(__name__)
@@ -19,7 +26,6 @@ logger = logging.getLogger(__name__)
 # File messages are handed off, not parsed, by the streaming worker.
 _FILE_TYPES = frozenset(range(0x20, 0x26))
 _CHAT_TYPES = frozenset((int(MsgType.CHAT_BROADCAST), int(MsgType.CHAT_UNICAST)))
-_MAX_DATAGRAM = 65535
 
 
 class UDPStreamClient:
@@ -35,7 +41,8 @@ class UDPStreamClient:
     touch GUI widgets directly. Poll the queues from the GUI thread instead.
     """
 
-    def __init__(self, server_address, token, bind_address=("0.0.0.0", 0),
+    def __init__(self, server_address, token,
+                 bind_address=(DEFAULT_BIND_HOST, CLIENT_UDP_PORT),
                  on_message=None, on_file_packet=None):
         if not isinstance(token, str) or not token:
             raise ValueError("token must be a non-empty string")
@@ -54,13 +61,13 @@ class UDPStreamClient:
         self._stopping = threading.Event()
         self._thread = None
         self._callback_threads = []
-        self._message_callbacks = queue.Queue(maxsize=1024)
-        self._file_callbacks = queue.Queue(maxsize=1024)
+        self._message_callbacks = queue.Queue(maxsize=MESSAGE_QUEUE_SIZE)
+        self._file_callbacks = queue.Queue(maxsize=MESSAGE_QUEUE_SIZE)
         self._closed = False
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self._socket.bind(bind_address)
-            self._socket.settimeout(0.2)
+            self._socket.settimeout(SOCKET_TIMEOUT)
         except Exception:
             self._socket.close()
             raise
@@ -158,7 +165,7 @@ class UDPStreamClient:
     def _callback_loop(self, callback, pending):
         while not self._stopping.is_set():
             try:
-                value = pending.get(timeout=0.2)
+                value = pending.get(timeout=SOCKET_TIMEOUT)
             except queue.Empty:
                 continue
             self._notify(callback, value)
@@ -175,7 +182,7 @@ class UDPStreamClient:
     def _receive_loop(self):
         while not self._stopping.is_set():
             try:
-                data, address = self._socket.recvfrom(_MAX_DATAGRAM)
+                data, address = self._socket.recvfrom(UDP_BUFFER_SIZE)
             except socket.timeout:
                 continue
             except OSError:

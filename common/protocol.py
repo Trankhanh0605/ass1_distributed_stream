@@ -9,11 +9,19 @@ from enum import IntEnum
 import struct
 import zlib
 
-MAGIC = 0x5354
-VERSION = 1
-HEADER = struct.Struct("!HBBIIHHI")
-MAX_DATAGRAM_SIZE = 65507
-MAX_PAYLOAD_SIZE = MAX_DATAGRAM_SIZE - HEADER.size
+from common.constants import (
+    HEADER_FORMAT,
+    HEADER_SIZE,
+    MAGIC_NUMBER,
+    MAX_DATAGRAM_SIZE,
+    MAX_PAYLOAD_SIZE,
+    PROTOCOL_VERSION,
+)
+
+# Backwards-compatible aliases
+MAGIC = MAGIC_NUMBER
+VERSION = PROTOCOL_VERSION
+HEADER = struct.Struct(HEADER_FORMAT)
 
 
 class MsgType(IntEnum):
