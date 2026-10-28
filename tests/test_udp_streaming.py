@@ -1,8 +1,13 @@
 import json
 import queue
 import socket
+import sys
 import threading
 import unittest
+from pathlib import Path
+
+# Ensure project root is in sys.path when executed directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from client.udp_stream_client import UDPStreamClient
 from common.protocol import MsgType, Packet, pack_packet

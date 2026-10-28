@@ -1,8 +1,13 @@
 """Unit and integration tests for TCP connection handshake and authentication."""
 
 import queue
+import sys
 import time
 import unittest
+from pathlib import Path
+
+# Ensure project root is in sys.path when executed directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from client.tcp_control_client import TCPControlClient
 from server.session_manager import SessionManager

@@ -1,5 +1,10 @@
 """Wire-format validation for the custom binary protocol."""
+import sys
+from pathlib import Path
 import unittest
+
+# Ensure project root is in sys.path when executed directly
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.protocol import HEADER, MAX_PAYLOAD_SIZE, MsgType, Packet, pack_packet, unpack_packet
 
