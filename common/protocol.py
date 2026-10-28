@@ -1,0 +1,77 @@
+"""Wire format shared by UDP workers.
+
+CRC32 covers the complete datagram with the checksum field set to zero. It
+catches accidental corruption, but is not an authentication mechanism.
+"""
+
+from dataclasses import dataclass
+from enum import IntEnum
+import struct
+import zlib
+
+MAGIC = 0x5354
+VERSION = 1
+HEADER = struct.Struct("!HBBIIHHI")
+MAX_DATAGRAM_SIZE = 65507
+MAX_PAYLOAD_SIZE = MAX_DATAGRAM_SIZE - HEADER.size
+
+
+class MsgType(IntEnum):
+    AUTH_REQ = 0x01
+    AUTH_RESP = 0x02
+    HEARTBEAT = 0x03
+    USER_LIST_UPDATE = 0x04
+    CHAT_BROADCAST = 0x10
+    CHAT_UNICAST = 0x11
+    FILE_OFFER = 0x20
+    FILE_ACCEPT = 0x21
+    FILE_REJECT = 0x22
+    FILE_DATA = 0x23
+    FILE_ACK = 0x24
+    FILE_COMPLETE = 0x25
+    DISCONNECT = 0xFF
+
+
+@dataclass(frozen=True)
+class Packet:
+    msg_type: MsgType
+    sequence: int = 0
+    acknowledgement: int = 0
+    window_size: int = 0
+    payload: bytes = b""
+
+
+def pack_packet(packet: Packet) -> bytes:
+    """Encode a packet as one UDP datagram, rejecting invalid fields."""
+    try:
+        msg_type = MsgType(packet.msg_type)
+        if not isinstance(packet.payload, bytes):
+            raise ValueError("payload must be bytes")
+        if len(packet.payload) > MAX_PAYLOAD_SIZE:
+            raise ValueError("payload is too large for a UDP datagram")
+        header = HEADER.pack(MAGIC, VERSION, msg_type, packet.sequence,
+                             packet.acknowledgement, packet.window_size,
+                             len(packet.payload), 0)
+    except (ValueError, TypeError, struct.error) as exc:
+        raise ValueError("invalid packet fields") from exc
+    checksum = zlib.crc32(header + packet.payload) & 0xFFFFFFFF
+    return header[:-4] + struct.pack("!I", checksum) + packet.payload
+
+
+def unpack_packet(datagram: bytes) -> Packet:
+    """Validate and decode a complete UDP datagram; raise ValueError on error."""
+    if not isinstance(datagram, bytes) or not HEADER.size <= len(datagram) <= MAX_DATAGRAM_SIZE:
+        raise ValueError("invalid datagram length")
+    magic, version, kind, sequence, ack, window, length, checksum = HEADER.unpack_from(datagram)
+    if magic != MAGIC or version != VERSION:
+        raise ValueError("invalid magic or version")
+    if length != len(datagram) - HEADER.size:
+        raise ValueError("payload length does not match datagram")
+    calculated = zlib.crc32(datagram[:HEADER.size - 4] + b"\0\0\0\0" + datagram[HEADER.size:]) & 0xFFFFFFFF
+    if checksum != calculated:
+        raise ValueError("checksum mismatch")
+    try:
+        msg_type = MsgType(kind)
+    except ValueError as exc:
+        raise ValueError("unknown message type") from exc
+    return Packet(msg_type, sequence, ack, window, datagram[HEADER.size:])

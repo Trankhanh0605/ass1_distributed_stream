@@ -53,3 +53,9 @@ source venv/bin/activate  # on macOS/Linux
 venv\Scripts\activate  # on Windows
 pip install -r requirements.txt
 ```
+
+## UDP streaming development
+
+The member 2 UDP chat workers and their integration interfaces can be exercised
+independently of the unfinished application. See [UDP streaming integration](docs/udp_streaming.md)
+for setup, tests, and current security and file-transfer boundaries.
