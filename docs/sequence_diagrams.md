@@ -1,0 +1,72 @@
+# Protocol Sequence Diagrams
+
+This document illustrates the message exchange lifecycles across the application-layer protocol. As per the **Day 1 Milestone (Rubric Step 2: Basic Client-Server Handshake & Step 3: Authentication)**, the initial connection and authentication sequence is specified below.
+
+---
+
+## 1. Day 1: Connection & Authentication Handshake (TCP Control Channel)
+
+The connection handshake establishes the client's identity, binds their dynamic UDP streaming port, and provisions an authenticated session token.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User / GUI
+    participant Client as Client Core<br/>(TCP Worker)
+    participant Server as Server<br/>(TCP Control)
+    participant SessionMgr as Session Manager<br/>(State Registry)
+    participant OtherClients as Active Clients<br/>(Online Roster)
+
+    User->>Client: Start client (username="Alice", server="127.0.0.1:8000")
+    Note over Client: Client binds local UDP socket<br/>(e.g., 0.0.0.0:54321)
+
+    Client->>Server: 1. TCP Connect (SYN / SYN-ACK / ACK)
+    Note over Server: TCP Connection Accepted
+
+    Client->>Server: 2. Send AUTH_REQ (MsgType=0x01)<br/>Payload: {"username": "Alice", "udp_port": 54321}
+    
+    Server->>SessionMgr: 3. Check username availability
+    alt Username is available
+        SessionMgr-->>Server: Approved, generate token (UUID4)
+        Server->>SessionMgr: Register (Alice, IP=127.0.0.1, TCP=49152, UDP=54321, token)
+        
+        Server->>Client: 4. Send AUTH_RESP (MsgType=0x02)<br/>Payload: {"status": "OK", "token": "sess-token-123"}
+        
+        Client->>Client: 5. Store session token & activate UDP listener
+        Client-->>User: 6. Handshake Success (Enter Main Chat UI)
+
+        Server->>OtherClients: 7. Broadcast USER_LIST_UPDATE (MsgType=0x04)<br/>Payload: {"users": [{"username": "Alice", "status": "online"}, ...]}
+        OtherClients-->>OtherClients: Update UI Active User List
+    else Username is already taken / invalid
+        SessionMgr-->>Server: Rejected (Duplicate username)
+        Server->>Client: 4. Send AUTH_RESP (MsgType=0x02)<br/>Payload: {"status": "ERROR", "message": "Username taken"}
+        Server->>Client: Close TCP connection
+        Client-->>User: Show login error dialog
+    end
+```
+
+### Handshake Sequence Steps Explanation
+
+1. **TCP Connection**: Client initiates standard TCP stream connection to `SERVER_HOST:DEFAULT_TCP_PORT` (Port `8000`).
+2. **Authentication Request (`AUTH_REQ` - `0x01`)**:
+   - Client sends packet with its requested `username` and its locally bound `udp_port`.
+   - Informs the server which UDP endpoint should receive streaming chat messages and file transfers.
+3. **Session Verification**:
+   - `SessionManager` verifies the username is alphanumeric, non-empty, and currently unused.
+4. **Authentication Response (`AUTH_RESP` - `0x02`)**:
+   - If approved: returns `status: "OK"` and a cryptographically random session `token`.
+   - If rejected: returns `status: "ERROR"` with a reason string, followed by graceful TCP closure.
+5. **Session Activation**:
+   - Client stores `token` to authenticate subsequent UDP datagrams (`CHAT_BROADCAST`, `CHAT_UNICAST`, `FILE_OFFER`).
+6. **Active Peer Discovery (`USER_LIST_UPDATE` - `0x04`)**:
+   - Server pushes the updated online user roster to all active clients over their persistent TCP control channels.
+
+---
+
+## 2. Roadmap of Future Protocol Flows
+
+The following sequences will be documented as their respective milestones are developed:
+
+- **Day 2 / Milestone 5**: Time-Sensitive UDP Chat Streaming (Instant broadcast & private unicast routing).
+- **Day 3 / Milestone 6**: Reliable UDP File Transfer (File offer, sliding window, selective repeat ACKs, SHA-256 verification).
+- **Day 4 / Milestone 7 & 8**: Heartbeat Keepalive, Timeout Eviction, and AES-GCM Encrypted Datagram Lifecycle.
