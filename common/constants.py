@@ -5,7 +5,8 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_BIND_HOST = "0.0.0.0"
 DEFAULT_TCP_PORT = 8000
 DEFAULT_UDP_PORT = 8001
-CLIENT_UDP_PORT = 0  # Dynamic OS assignment
+CLIENT_BIND_PORT = 0  # strictly for socket binding, never for network payloads.
+CLIENT_UDP_PORT = CLIENT_BIND_PORT  # Alias for backward compatibility
 
 # Wire Protocol & Header Format (20-byte binary header)
 MAGIC_NUMBER = 0x5354  # "ST"

@@ -1,5 +1,4 @@
 """TCP Control Server managing connection handshakes, authentication, and state."""
-
 from __future__ import annotations
 
 import json
@@ -14,6 +13,7 @@ from common.constants import (
     SOCKET_TIMEOUT,
     STATUS_ERROR,
     STATUS_OK,
+    HEARTBEAT_TIMEOUT
 )
 from common.protocol import (
     MsgType,
@@ -88,7 +88,7 @@ class TCPControlServer:
 
     def _handle_client(self, client_sock: socket.socket, client_addr: tuple[str, int]) -> None:
         """Handle control channel communication for a single connected client."""
-        client_sock.settimeout(None)
+        client_sock.settimeout(HEARTBEAT_TIMEOUT)
         username: Optional[str] = None
         session: Optional[Session] = None
 

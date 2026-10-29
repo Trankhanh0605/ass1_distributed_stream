@@ -107,5 +107,9 @@ def recv_tcp_packet(sock: socket.socket) -> Packet:
     """Read and decode one complete packet from a TCP stream socket."""
     header_bytes = recv_exact(sock, HEADER.size)
     magic, version, kind, sequence, ack, window, length, checksum = HEADER.unpack_from(header_bytes)
+    if magic != MAGIC or version != VERSION:
+        raise ValueError("invalid magic or version")
+    if length < 0 or length > MAX_PAYLOAD_SIZE:
+        raise ValueError(f"invalid payload length: {length}")
     payload_bytes = recv_exact(sock, length) if length > 0 else b""
     return unpack_packet(header_bytes + payload_bytes)

@@ -18,11 +18,11 @@ import threading
 from typing import Callable, Iterable, Optional, Protocol
 
 from common.constants import (
-    CLIENT_UDP_PORT,
     DEFAULT_HOST,
     FILE_QUEUE_SIZE,
     SOCKET_TIMEOUT,
     UDP_BUFFER_SIZE,
+    DEFAULT_UDP_PORT
 )
 from common.protocol import MsgType, Packet, pack_packet, unpack_packet
 
@@ -107,7 +107,7 @@ class UDPStreamingServer:
     def __init__(
         self,
         host: str = DEFAULT_HOST,
-        port: int = CLIENT_UDP_PORT,
+        port: int = DEFAULT_UDP_PORT,
         sessions: Optional[SessionRegistry] = None,
         file_handler: Optional[FileHandler] = None,
         file_queue_size: int = FILE_QUEUE_SIZE,

@@ -56,6 +56,8 @@ class TCPControlClient:
 
     def authenticate(self, username: str, udp_port: int) -> str:
         """Send AUTH_REQ and await AUTH_RESP from server; returns session token."""
+        if not (1<=udp_port<=65535): 
+            raise ValueError("A bound UDP port (1-65535) is required for authentication")
         if self._sock is None:
             raise RuntimeError("Not connected to server. Call connect() first.")
 
