@@ -22,10 +22,25 @@ Before proceeding to Day 2 (Concurrency, Multi-User Auth, and Chat Streaming), v
    - Confirm receiver calculates CRC32 matches transmitted checksum and decodes payload without data corruption.
 
 ---
+## 2. Day 2 Milestone Verification Checklist (Concurrency, Multi-User Auth & Streaming)
 
-## 2. Automated Test Commands
+Verify the 4 core criteria for Rubric Steps 3, 4, & 5:
 
-### 2.1 Protocol Wire Format Tests
+1. **Multi-Client Concurrent Authentication (TCP)**:
+   - Connect multiple clients concurrently (e.g., Alice, Bob, Carol).
+   - Verify unique token provisioning and rejection of duplicate usernames.
+2. **Active User Roster Broadcast (`USER_LIST_UPDATE`)**:
+   - Verify that when a new peer authenticates, all connected clients receive an updated online roster over TCP.
+3. **Time-Sensitive UDP Chat Streaming (Broadcast & Unicast)**:
+   - Verify that broadcast chat messages (`0x10`) reach all active peers with incrementing sequence numbers.
+   - Verify that private messages (`0x11`) reach only the intended recipient without leaking to other clients.
+4. **Head-of-Line (HoL) Blocking Prevention & Error Isolation**:
+   - Verify that a slow or blocked file handler thread does not stall real-time chat message reception.
+   - Verify that malformed datagrams or unauthenticated spoofed packets are dropped without crashing the server.
+
+## 3. Automated Test Commands
+
+### 3.1 Protocol Wire Format Tests
 ```bash
 python3 -m unittest tests/test_protocol.py
 ```
@@ -34,7 +49,7 @@ python3 -m unittest tests/test_protocol.py
 - Rejection of corrupt checksums, invalid magic bytes, and mismatched versions.
 - Enforcing maximum UDP datagram bounds (`MAX_PAYLOAD_SIZE = 65487`).
 
-### 2.2 TCP Handshake Integration Test
+### 3.2 TCP Handshake Integration Test
 ```bash
 python3 -m unittest tests/test_tcp_handshake.py
 ```
@@ -44,10 +59,25 @@ python3 -m unittest tests/test_tcp_handshake.py
 - Invalid requests or duplicate connections are rejected with proper status code.
 
 ---
+### 3.3 UDP Protocol Wire Format Tests
+```bash
+python3 -m unittest tests/test_udp_protocol.py
+```
+*Validates*:
+- Header packing, unpacking, and field bounds for streaming datagrams.
+- CRC32 integrity check and rejection of invalid magic/version.
 
-## 3. Phased Roadmap (Days 2 – 6)
+### 3.4 UDP Streaming Integration Tests
+```bash
+python3 -m unittest tests/test_udp_streaming.py
+```
+*Validates*:
+- Multi-client broadcast and unicast message dispatch with sequence tracking.
+- Rejection of unauthorized sender tokens and spoofed UDP endpoints.
+- **Head-of-Line blocking prevention**: Verifies chat message queues remain responsive even when the file transfer worker queue is full or blocked.
+- Fault tolerance against corrupted or malformed datagrams.
 
-- **Day 2**: Multi-client concurrent authentication & UDP real-time chat streaming (`tests/test_udp_streaming.py`).
+## 3. Phased Roadmap (Days 3 – 6)
 - **Day 3**: Reliable UDP file transfer with artificial packet drops and SHA-256 integrity checks (`tests/test_file_transfer.py`).
 - **Day 4**: AES encryption verification & heartbeat timeout disconnect recovery (`tests/test_crypto.py`).
 - **Day 5**: GUI queue polling & thread safety integration tests.

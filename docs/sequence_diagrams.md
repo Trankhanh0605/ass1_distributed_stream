@@ -63,10 +63,64 @@ sequenceDiagram
 
 ---
 
+## 2. Day 2: Milestone 5: Time-Sensitive UDP Chat Streaming (Instant broadcast & private unicast routing).
+UDP chat streaming bypasses the TCP connection to eliminate Head-of-Line (HoL) blocking. Datagrams are validated using the session token provisioned during handshake and routed immediately.
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Alice as Alice (Client A)
+    participant Server as UDP Streaming Server<br/>(Port 8001)
+    participant SessionMgr as Session Manager
+    actor Bob as Bob (Client B)
+    actor Carol as Carol (Client C)
+    %% Broadcast Scenario
+    rect rgb(240, 248, 255)
+    Note over Alice, Carol: 1. Broadcast Chat (CHAT_BROADCAST - 0x10)
+    Alice->>Server: UDP Datagram: Packet(type=0x10, seq=1)<br/>Payload: {"token": "token-alice", "message": "Hello everyone!"}
+    
+    Server->>SessionMgr: Validate token & match source address (Alice IP:UDP_Port)
+    SessionMgr-->>Server: Valid (Alice)
+    
+    Server->>Server: Repackage payload:<br/>{"sender": "Alice", "recipient": null, "message": "Hello everyone!"}
+    
+    par Forward to all active peers except sender
+        Server->>Bob: UDP Datagram: Packet(type=0x10, seq=1, sender="Alice")
+        Server->>Carol: UDP Datagram: Packet(type=0x10, seq=1, sender="Alice")
+    end
+    Note over Bob, Carol: Messages displayed immediately in Global Chat
+    end
+    %% Unicast Scenario
+    rect rgb(255, 250, 240)
+    Note over Alice, Bob: 2. Private Direct Message (CHAT_UNICAST - 0x11)
+    Alice->>Server: UDP Datagram: Packet(type=0x11, seq=2)<br/>Payload: {"token": "token-alice", "recipient": "Bob", "message": "Hi Bob"}
+    
+    Server->>SessionMgr: Validate token & match source address (Alice IP:UDP_Port)
+    SessionMgr-->>Server: Valid (Alice)
+    
+    Server->>SessionMgr: Lookup recipient UDP address ("Bob")
+    SessionMgr-->>Server: Found: Bob (IP: 127.0.0.1, UDP: 54322)
+    
+    Server->>Server: Repackage payload:<br/>{"sender": "Alice", "recipient": "Bob", "message": "Hi Bob"}
+    
+    Server->>Bob: UDP Datagram: Packet(type=0x11, seq=2, sender="Alice", recipient="Bob")
+    Note over Bob: Message routed to Alice's private DM tab
+    Note over Carol: Carol receives nothing (isolated unicast)
+    end
+```
+### Chat Streaming Steps Explanation
+1. **Client Emission**:
+   - The sender wraps the message into a JSON payload with its `token` and an incrementing 32-bit `sequence` number.
+   - For unicast messages, `recipient` is specified; for broadcast, `recipient` is omitted.
+2. **Server Validation & Spoof Prevention**:
+   - The server inspects `body["token"]`.
+   - The server verifies that the incoming datagram's source `(IP, port)` strictly matches `sender.udp_address` registered in `SessionManager`. Any spoofed or unauthenticated datagram is dropped.
+3. **Payload Sanitization & Forwarding**:
+   - The server replaces the secret `token` with `sender: "Alice"` so tokens are never leaked to peers.
+   - For `CHAT_BROADCAST`: server iterates through active sessions and transmits to all registered UDP addresses except the sender.
+   - For `CHAT_UNICAST`: server resolves only the destination client's UDP endpoint and forwards the datagram directly.
+
 ## 2. Roadmap of Future Protocol Flows
 
 The following sequences will be documented as their respective milestones are developed:
-
-- **Day 2 / Milestone 5**: Time-Sensitive UDP Chat Streaming (Instant broadcast & private unicast routing).
 - **Day 3 / Milestone 6**: Reliable UDP File Transfer (File offer, sliding window, selective repeat ACKs, SHA-256 verification).
 - **Day 4 / Milestone 7 & 8**: Heartbeat Keepalive, Timeout Eviction, and AES-GCM Encrypted Datagram Lifecycle.
