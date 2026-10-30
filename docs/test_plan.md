@@ -77,7 +77,7 @@ python3 -m unittest tests/test_udp_streaming.py
 - **Head-of-Line blocking prevention**: Verifies chat message queues remain responsive even when the file transfer worker queue is full or blocked.
 - Fault tolerance against corrupted or malformed datagrams.
 
-## 3. Phased Roadmap (Days 3 – 6)
+## 4. Phased Roadmap (Days 3 – 6)
 - **Day 3**: Reliable UDP file transfer with artificial packet drops and SHA-256 integrity checks (`tests/test_file_transfer.py`).
 - **Day 4**: AES encryption verification & heartbeat timeout disconnect recovery (`tests/test_crypto.py`).
 - **Day 5**: GUI queue polling & thread safety integration tests.
