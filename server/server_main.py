@@ -1,0 +1,102 @@
+import sys
+from signal import signal
+import threading
+from server.udp_streaming_server import UDPStreamingServer
+from server.tcp_control_server import TCPControlServer
+from server.session_manager import SessionManager
+from common.constants import (
+  DEFAULT_BIND_HOST, 
+  DEFAULT_TCP_PORT, 
+  DEFAULT_UDP_PORT
+)
+import argparse
+import logging
+
+logger=logging.getLogger("server")
+
+def parse_args(argv: list[str]|  None=None) ->argparse.Namespace: 
+  parser = argparse.ArgumentParser(
+        description="ST-Proto Collaborative Distributed Streaming Server"
+  )
+  parser.add_argument(
+    "--host", 
+    default=DEFAULT_BIND_HOST, 
+    help=f"IP address to bind listening sockets (default: {DEFAULT_BIND_HOST})",
+  )
+  parser.add_argument(
+    "--tcp-port", 
+    type=int,
+    default=DEFAULT_TCP_PORT, 
+    help=f"TCP Control port (default: {DEFAULT_TCP_PORT})",
+  )
+  parser.add_argument(
+    "--udp-port", 
+    type=int, 
+    default=DEFAULT_UDP_PORT, 
+    help=f"UDP Streaming port (default: {DEFAULT_UDP_PORT})",
+  )
+
+  return parser.parse_args(argv)
+
+def main (argv: list[str] | None=None)-> int: 
+  logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+  )
+  
+  args = parse_args(argv)
+  
+  # 1. Initialize shared state
+  session_manager = SessionManager()
+
+  # 2. Instantiate transport servers sharing the session manager
+  tcp_server=TCPControlServer(
+    host=args.host, 
+    port=args.tcp_port, 
+    session_manager=session_manager,
+  )
+
+  udp_server=UDPStreamingServer(
+    host=args.host, 
+    port=args.udp_port, 
+    sessions=session_manager
+  )
+
+  stop_event = threading.Event()
+
+  def handle_signal(sig, frame): 
+    logger.info("Shutdown signal received (%s), terminating server...", sig)
+    stop_event.set()
+
+  signal.signal(signal.SIGINT, handle_signal)
+  signal.signal(signal.SIGTERM, handle_signal)
+
+  try: 
+    # 3. Start server
+    tcp_server.start()
+    udp_server.start()
+
+    tcp_ip, tcp_port=tcp_server.address
+    udp_ip, udp_port=udp_server.address
+
+    print(f"[SERVER] Control Server running on TCP {tcp_ip}:{tcp_port}")
+    print(f"[SERVER] Streaming Server running on UDP {udp_ip}:{udp_port}")
+    print("[SERVER] Awaiting client connections... (Press Ctrl+C to stop)")
+
+    # 4. Wait until interuption signal
+    stop_event.wait()
+
+  except Exception as exc: 
+    logger.exception("Server encountered fatal error: %s", exc)
+    return 1
+
+  finally:
+    logger.info("Stopping servers...")
+    tcp_server.stop()
+    udp_server.stop()
+    logger.info("All server sockets closed cleanly.")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+    
