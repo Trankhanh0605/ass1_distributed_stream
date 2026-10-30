@@ -1,6 +1,6 @@
 from __future__ import annotations
 import sys
-from signal import signal
+import signal
 import threading
 from server.udp_streaming_server import UDPStreamingServer
 from server.tcp_control_server import TCPControlServer
