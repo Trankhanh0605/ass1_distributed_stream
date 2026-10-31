@@ -24,6 +24,7 @@ from common.constants import (
     UDP_BUFFER_SIZE,
     DEFAULT_UDP_PORT
 )
+from common.crypto import open_packet, seal_packet
 from common.protocol import MsgType, Packet, pack_packet, unpack_packet
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,12 @@ class UDPStreamingServer:
     bounded queue may drop datagrams under load; the reliable file-transfer
     engine is responsible for acknowledgements and retransmission. It must
     also provide its own per-packet authentication and file routing policy.
+
+    ``key`` (from ``common.crypto.derive_key``) turns on AES-256-GCM for every
+    datagram. Packets that fail to decrypt, such as plaintext or wrongly keyed
+    ones, are dropped like any other malformed datagram. ``file_handler`` and
+    ``send_packet`` always see and take plaintext packets; encryption is
+    applied at the socket boundary.
     """
 
     def __init__(
@@ -111,11 +118,13 @@ class UDPStreamingServer:
         sessions: Optional[SessionRegistry] = None,
         file_handler: Optional[FileHandler] = None,
         file_queue_size: int = FILE_QUEUE_SIZE,
+        key: Optional[bytes] = None,
     ) -> None:
         if sessions is None:
             raise ValueError("a session registry is required")
         if file_queue_size <= 0:
             raise ValueError("file_queue_size must be positive")
+        self.key = key
         self.sessions = sessions
         self.file_handler = file_handler
         self._file_queue: queue.Queue[tuple[Packet, Session, Address]] = queue.Queue(file_queue_size)
@@ -168,6 +177,8 @@ class UDPStreamingServer:
         """
         if packet.msg_type not in _FILE_TYPES:
             raise ValueError("only file packets can be sent via this relay")
+        if self.key is not None:
+            packet = seal_packet(self.key, packet)
         data = pack_packet(packet)
         try:
             self._socket.sendto(data, address)
@@ -191,6 +202,9 @@ class UDPStreamingServer:
                 break
             try:
                 packet = unpack_packet(data)
+                if self.key is not None:
+                    # CryptoError is a ValueError, so a forged packet is dropped below.
+                    packet = open_packet(self.key, packet)
                 if packet.msg_type in (MsgType.CHAT_BROADCAST, MsgType.CHAT_UNICAST):
                     self._route_chat(packet, address)
                 elif packet.msg_type in _FILE_TYPES and self.file_handler is not None:
@@ -226,7 +240,10 @@ class UDPStreamingServer:
             {"sender": sender.username, "recipient": recipient, "message": message},
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")
-        data = pack_packet(Packet(packet.msg_type, sequence=packet.sequence, payload=outgoing))
+        forwarded = Packet(packet.msg_type, sequence=packet.sequence, payload=outgoing)
+        if self.key is not None:
+            forwarded = seal_packet(self.key, forwarded)
+        data = pack_packet(forwarded)
         for target in targets:
             try:
                 self._socket.sendto(data, target.udp_address)
