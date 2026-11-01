@@ -6,7 +6,7 @@ knows the password computes the same key without any key-exchange step.
 
 from __future__ import annotations
 import hashlib
-from common.constants import AES_KEY_SIZE, SALT_SIZE, PBKDF2_ITERATIONS, AES_NONCE_SIZE
+from common.constants import AES_KEY_SIZE, SALT_SIZE, PBKDF2_ITERATIONS, AES_NONCE_SIZE, MAX_PAYLOAD_SIZE
 import os
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
@@ -89,7 +89,15 @@ def seal_packet(key: bytes, packet: Packet) -> Packet:
     and window are bound to the ciphertext as AAD, so tampering with them makes
     ``open_packet`` fail. The encrypted payload is 28 bytes longer than the
     original (nonce + tag). The input packet is not modified.
+
+    Raises CryptoError if the encrypted payload would exceed MAX_PAYLOAD_SIZE,
+    so the caller gets a clear error here instead of a failure in pack_packet.
     """
+    if len(packet.payload) + AES_NONCE_SIZE + GCM_TAG_SIZE > MAX_PAYLOAD_SIZE:
+        raise CryptoError(
+            f"payload of {len(packet.payload)} bytes is too large to encrypt: "
+            f"at most {MAX_PAYLOAD_SIZE - AES_NONCE_SIZE - GCM_TAG_SIZE} bytes fit "
+            f"once the {AES_NONCE_SIZE + GCM_TAG_SIZE}-byte encryption overhead is added")
     aad = _packet_aad(packet)
 
     encrypted = encrypt(key, packet.payload, aad)

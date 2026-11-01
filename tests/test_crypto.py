@@ -7,7 +7,7 @@ import unittest
 # Ensure project root is in sys.path when executed directly
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.constants import AES_KEY_SIZE, AES_NONCE_SIZE
+from common.constants import AES_KEY_SIZE, AES_NONCE_SIZE, MAX_PAYLOAD_SIZE
 from common.crypto import (
     APP_SALT,
     GCM_TAG_SIZE,
@@ -169,6 +169,19 @@ class SealedPacketTests(unittest.TestCase):
         sealed = seal_packet(self.key, heartbeat)
         self.assertEqual(len(sealed.payload), OVERHEAD)
         self.assertEqual(open_packet(self.key, sealed), heartbeat)
+
+    def test_largest_payload_that_still_fits_after_encryption_can_be_sent(self):
+        biggest = MAX_PAYLOAD_SIZE - OVERHEAD
+        packet = Packet(MsgType.FILE_DATA, payload=b"x" * biggest)
+        sealed = seal_packet(self.key, packet)
+        self.assertEqual(len(sealed.payload), MAX_PAYLOAD_SIZE)
+        self.assertEqual(open_packet(self.key, unpack_packet(pack_packet(sealed))), packet)
+
+    def test_payload_too_large_once_encrypted_is_rejected_with_a_clear_error(self):
+        packet = Packet(MsgType.FILE_DATA, payload=b"x" * (MAX_PAYLOAD_SIZE - OVERHEAD + 1))
+        with self.assertRaises(CryptoError) as ctx:
+            seal_packet(self.key, packet)
+        self.assertIn("too large", str(ctx.exception))
 
     def test_header_fields_are_bound_to_the_ciphertext(self):
         sealed = seal_packet(self.key, self.packet)
