@@ -15,6 +15,7 @@ from common.constants import (
     STATUS_OK,
     HEARTBEAT_TIMEOUT
 )
+from common.crypto import open_packet, seal_packet
 from common.protocol import (
     MsgType,
     Packet,
@@ -27,22 +28,48 @@ logger = logging.getLogger(__name__)
 
 
 class TCPControlServer:
-    """Multi-threaded TCP server handling authentication and active user tracking."""
+    """Multi-threaded TCP server handling authentication and active user tracking.
+
+    ``key`` (from ``common.crypto.derive_key``) turns on AES-256-GCM for every
+    packet. Clients holding a different key cannot log in; the server drops
+    their connection without a reply.
+    """
 
     def __init__(
         self,
         host: str = DEFAULT_BIND_HOST,
         port: int = DEFAULT_TCP_PORT,
         session_manager: Optional[SessionManager] = None,
+        key: Optional[bytes] = None,
     ) -> None:
         self.host = host
         self.port = port
+        self.key = key
         self.session_manager = session_manager or SessionManager()
         self._server_socket: Optional[socket.socket] = None
         self._stopping = threading.Event()
         self._accept_thread: Optional[threading.Thread] = None
         self._client_sockets: dict[str, socket.socket] = {}  # username -> socket
+        # One write lock per socket: the roster broadcast and the heartbeat reply
+        # run on different threads and must not interleave their bytes.
+        self._send_locks: dict[socket.socket, threading.Lock] = {}
         self._lock = threading.Lock()
+
+    def _send(self, sock: socket.socket, packet: Packet) -> None:
+        """Encrypt (if a key is set) and send one packet on ``sock``, serialized per socket."""
+        with self._lock:
+            send_lock = self._send_locks.get(sock)
+        if send_lock is None:
+            raise ConnectionError("Connection is closed")
+        if self.key is not None:
+            packet = seal_packet(self.key, packet)
+        with send_lock:
+            send_tcp_packet(sock, packet)
+
+    def _recv(self, sock: socket.socket) -> Packet:
+        """Receive one packet and decrypt it if a key is set."""
+        packet = recv_tcp_packet(sock)
+        return open_packet(self.key, packet) if self.key is not None else packet
 
     @property
     def address(self) -> tuple[str, int]:
@@ -91,15 +118,18 @@ class TCPControlServer:
         client_sock.settimeout(HEARTBEAT_TIMEOUT)
         username: Optional[str] = None
         session: Optional[Session] = None
+        with self._lock:
+            self._send_locks[client_sock] = threading.Lock()
 
         try:
             while not self._stopping.is_set():
                 try:
-                    packet = recv_tcp_packet(client_sock)
+                    packet = self._recv(client_sock)
                 except (ConnectionResetError, BrokenPipeError, EOFError, OSError):
                     break
                 except ValueError as err:
-                    logger.warning("Malformed packet from %s: %s", client_addr, err)
+                    # Includes CryptoError: wrong room password or a tampered packet.
+                    logger.warning("Rejected packet from %s: %s", client_addr, err)
                     break
 
                 # 1. Handle Authentication Handshake (AUTH_REQ)
@@ -127,32 +157,38 @@ class TCPControlServer:
                             "token": session.token,
                             "message": "Authentication successful",
                         }).encode("utf-8")
-                        send_tcp_packet(client_sock, Packet(MsgType.AUTH_RESP, payload=resp_payload))
+                        self._send(client_sock, Packet(MsgType.AUTH_RESP, payload=resp_payload))
 
                         # Notify all clients of new roster
                         self.broadcast_user_list()
-                    except Exception as exc:
+                    except (ValueError, TypeError, AttributeError) as exc:
+                        # Bad JSON, bad fields, duplicate username, invalid UDP port.
+                        # Socket errors are deliberately not caught here; see below.
                         logger.warning("Auth failure for %s: %s", client_addr, exc)
                         err_payload = json.dumps({
                             "status": STATUS_ERROR,
                             "message": str(exc),
                         }).encode("utf-8")
-                        send_tcp_packet(client_sock, Packet(MsgType.AUTH_RESP, payload=err_payload))
+                        self._send(client_sock, Packet(MsgType.AUTH_RESP, payload=err_payload))
                         break
 
                 # 2. Handle Heartbeat Ping
                 elif packet.msg_type == MsgType.HEARTBEAT:
                     if session:
                         self.session_manager.update_last_seen(session.token)
-                    send_tcp_packet(client_sock, Packet(MsgType.HEARTBEAT))
+                    self._send(client_sock, Packet(MsgType.HEARTBEAT))
 
                 # 3. Handle Graceful Disconnect
                 elif packet.msg_type == MsgType.DISCONNECT:
                     logger.info("Client '%s' requested disconnect", username or client_addr)
                     break
 
+        except OSError as exc:
+            # A send to this client failed (reset, broken pipe, timeout): drop only this client.
+            logger.info("Connection error for %s: %s", username or client_addr, exc)
         finally:
             with self._lock:
+                self._send_locks.pop(client_sock, None)
                 if username and username in self._client_sockets:
                     del self._client_sockets[username]
 
@@ -181,7 +217,7 @@ class TCPControlServer:
 
         for s in sockets:
             try:
-                send_tcp_packet(s, packet)
+                self._send(s, packet)
             except Exception as exc:
                 logger.debug("Failed sending roster update to socket: %s", exc)
 
