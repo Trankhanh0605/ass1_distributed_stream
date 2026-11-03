@@ -91,12 +91,17 @@ distributed-collab-app/
 │
 ├── tests/                          # Automated verification
 │   ├── test_protocol.py            # [Member 1] Header pack/unpack tests
+│   ├── test_tcp_handshake.py       # [Member 1] TCP handshake integration tests
+│   ├── test_udp_protocol.py        # [Member 2] UDP protocol wire format tests
 │   ├── test_udp_streaming.py       # [Member 2] Chat streaming & isolation tests
 │   ├── test_file_transfer.py       # [Member 3] Lossy UDP transfer tests
-│   └── test_crypto.py              # [Member 4] AES encryption tests
+│   ├── test_crypto.py              # [Member 4] AES-256-GCM & PBKDF2 encryption tests
+│   ├── test_heartbeat.py           # [Member 4] Keepalive & timeout monitor tests
+│   ├── test_secure_channels.py     # [Member 4] End-to-end encrypted channel tests
+│   └── simulate_clients.py         # [Member 5] Multi-client load simulation
 │
 └── docs/                           # Protocol, Architecture, and Testing Docs
-    ├── protocol.md                 # [Member 1] Binary wire specification
+    ├── protocol.md                 # [Member 1] Binary wire specification & encryption
     ├── architecture.md             # [Member 1] System architecture & module map
     ├── sequence_diagrams.md        # [Member 1] Protocol sequence diagrams
     └── test_plan.md                # [Member 5] Milestone testing guide
@@ -111,5 +116,5 @@ distributed-collab-app/
 | **Member 1 (Lead)** | **Core Protocol & Server Orchestrator** | • `common/protocol.py`, `common/constants.py`<br/>• `server/tcp_control_server.py`<br/>• `server/session_manager.py`<br/>• `client/tcp_control_client.py` | **Steps 1, 2, 3** |
 | **Member 2** | **UDP Streaming & Chat Engine** | • `server/udp_streaming_server.py`<br/>• `client/udp_stream_client.py`<br/>• Low-latency routing (HoL prevention) | **Steps 4, 5** |
 | **Member 3** | **Reliable UDP File Transfer & Flow Control** | • `client/reliable_file_transfer.py`<br/>• `common/congestion_control.py`<br/>• Sliding-window selective repeat | **Steps 5, 6** |
-| **Member 4** | **Security & Network Resilience** | • `common/crypto.py` (AES-GCM/CBC)<br/>• `client/heartbeat.py`<br/>• Timeout handling & broken pipe recovery | **Steps 7, 8** |
+| **Member 4** | **Security & Network Resilience** | • `common/crypto.py` (AES-256-GCM with PBKDF2 & AAD)<br/>• `client/heartbeat.py`<br/>• Encrypted TCP & UDP channels, timeout handling | **Steps 7, 8** |
 | **Member 5** | **GUI Application, QA & Reporting** | • `gui/app_gui.py` (Tkinter interface)<br/>• `client/client_core.py` integration<br/>• `tests/simulate_clients.py`<br/>• Final Technical Report PDF | **Steps 9, 10 + Report** |

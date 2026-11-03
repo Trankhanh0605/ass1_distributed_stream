@@ -119,8 +119,85 @@ sequenceDiagram
    - For `CHAT_BROADCAST`: server iterates through active sessions and transmits to all registered UDP addresses except the sender.
    - For `CHAT_UNICAST`: server resolves only the destination client's UDP endpoint and forwards the datagram directly.
 
-## 2. Roadmap of Future Protocol Flows
+## 3. Day 4: Heartbeat Keepalive & Dead Peer Eviction (Rubric Step 7)
+
+To satisfy **Rubric Step 7 (Connection Resilience)**, clients run a background `HeartbeatMonitor` that emits periodic keepalive signals, allowing the server to detect dead sessions and allowing clients to detect server drops.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Alice as Alice (Client)
+    participant Monitor as HeartbeatMonitor<br/>(Background Thread)
+    participant Server as TCP Control Server
+    participant SessionMgr as Session Manager
+    actor Bob as Bob (Remaining Client)
+
+    Note over Alice, Server: Normal Keepalive Exchange (Every 3.0s)
+    loop Every HEARTBEAT_INTERVAL (3.0s)
+        Monitor->>Server: Send HEARTBEAT (MsgType=0x03)
+        Server->>SessionMgr: update_last_seen(alice_token)
+        Server->>Alice: Echo HEARTBEAT (MsgType=0x03)
+        Alice->>Monitor: notify_alive() [Reset silence timer]
+    end
+
+    Note over Alice, Bob: Abrupt Client Disconnect / Network Drop
+    Alice-xServer: Network severed / Client process crashes
+    Note over Server: Server socket timeout or silence exceeds HEARTBEAT_TIMEOUT (10.0s)
+    Server->>Server: Detect dead client connection
+    Server->>SessionMgr: remove("Alice")
+    Server->>Server: Close Alice client socket
+    Server->>Bob: Broadcast USER_LIST_UPDATE (MsgType=0x04)<br/>[Alice removed from roster]
+    Note over Bob: UI dynamically removes Alice from active list
+```
+
+---
+
+## 4. Day 4: AES-256-GCM Encrypted Datagram Lifecycle (Rubric Step 8)
+
+To satisfy **Rubric Step 8 (Security Layer)**, all packet payloads on both TCP and UDP channels are authenticated and encrypted using AES-256-GCM.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Alice as Alice (Sender)
+    participant Crypto as Crypto Engine (AES-256-GCM)
+    participant Network as Wire (TCP / UDP)
+    participant Server as Server (Receiver)
+    participant ServerCrypto as Server Crypto Engine
+
+    Note over Alice, Server: Initial Key Derivation
+    Alice->>Crypto: derive_key(password="secret123")
+    Crypto-->>Alice: 256-bit AES Key (via PBKDF2, 100k rounds)
+    Server->>ServerCrypto: derive_key(password="secret123")
+    ServerCrypto-->>Server: Same 256-bit AES Key
+
+    Note over Alice, Network: Packet Sealing (seal_packet)
+    Alice->>Crypto: seal_packet(key, Packet(type=0x10, seq=1, payload="Hello"))
+    Crypto->>Crypto: Compute AAD = pack("!BIIH", type, seq, ack, window) [11 B]
+    Crypto->>Crypto: Generate random 12 B nonce via os.urandom(12)
+    Crypto->>Crypto: AES-GCM Encrypt(nonce, plaintext, aad) -> ciphertext + 16 B tag
+    Crypto-->>Alice: Packet(payload = Nonce[12] + Ciphertext + Tag[16])
+    Alice->>Network: pack_packet() -> 20 B Header (CRC32 over entire datagram)
+
+    Note over Network, Server: Packet Opening (open_packet)
+    Network->>Server: Raw datagram
+    Server->>Server: unpack_packet() [Verify CRC32 integrity]
+    Server->>ServerCrypto: open_packet(key, packet)
+    ServerCrypto->>ServerCrypto: Extract AAD from packet header (type, seq, ack, window)
+    ServerCrypto->>ServerCrypto: AES-GCM Decrypt(nonce, ciphertext, tag, aad)
+    alt Valid Key & Authentic Header
+        ServerCrypto-->>Server: Decrypted Packet(payload = "Hello")
+        Server->>Server: Process message payload safely
+    else Wrong Key or Header Tampered in Transit
+        ServerCrypto-->>Server: InvalidTag -> Raise CryptoError
+        Server->>Server: Drop packet silently (prevent crash / spoofing)
+    end
+```
+
+---
+
+## 5. Roadmap of Future Protocol Flows
 
 The following sequences will be documented as their respective milestones are developed:
 - **Day 3 / Milestone 6**: Reliable UDP File Transfer (File offer, sliding window, selective repeat ACKs, SHA-256 verification).
-- **Day 4 / Milestone 7 & 8**: Heartbeat Keepalive, Timeout Eviction, and AES-GCM Encrypted Datagram Lifecycle.
+- **Day 5 / Milestone 9**: GUI Event Dispatch & Progress Bar Synchronization.
