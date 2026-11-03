@@ -72,6 +72,7 @@ def main (argv: list[str] | None=None)-> int:
   signal.signal(signal.SIGINT, handle_signal)
   signal.signal(signal.SIGTERM, handle_signal)
 
+  exit_code=0
   try: 
     # 3. Start server
     tcp_server.start()
@@ -89,14 +90,21 @@ def main (argv: list[str] | None=None)-> int:
 
   except Exception as exc: 
     logger.exception("Server encountered fatal error: %s", exc)
-    return 1
+    exit_code=1
 
   finally:
     logger.info("Stopping servers...")
-    tcp_server.stop()
-    udp_server.stop()
+    try:
+      tcp_server.stop()
+    except Exception:
+      pass
+    try:
+      udp_server.stop()
+    except Exception:
+      pass
     logger.info("All server sockets closed cleanly.")
-    return 0
+
+  return exit_code
 
 if __name__ == "__main__":
     sys.exit(main())
