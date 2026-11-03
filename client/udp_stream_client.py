@@ -19,6 +19,7 @@ from common.constants import (
     SOCKET_TIMEOUT,
     UDP_BUFFER_SIZE,
 )
+from common.crypto import open_packet, seal_packet
 from common.protocol import MsgType, Packet, pack_packet, unpack_packet
 
 logger = logging.getLogger(__name__)
@@ -39,13 +40,19 @@ class UDPStreamClient:
     Chat events are dictionaries containing sender, recipient, message,
     sequence and msg_type. Callbacks run on separate workers and must not
     touch GUI widgets directly. Poll the queues from the GUI thread instead.
+
+    ``key`` (from ``common.crypto.derive_key``) turns on AES-256-GCM for every
+    datagram and must match the server's key. Datagrams that fail to decrypt
+    are ignored. ``send_packet`` and ``file_queue`` always carry plaintext
+    packets; encryption is applied at the socket boundary.
     """
 
     def __init__(self, server_address, token,
                  bind_address=(DEFAULT_BIND_HOST, CLIENT_UDP_PORT),
-                 on_message=None, on_file_packet=None):
+                 on_message=None, on_file_packet=None, key=None):
         if not isinstance(token, str) or not token:
             raise ValueError("token must be a non-empty string")
+        self.key = key
         self.server_address = (socket.gethostbyname(server_address[0]),
                                int(server_address[1]))
         self.token = token
@@ -129,6 +136,8 @@ class UDPStreamClient:
             sequence = self._next_sequence()
             packet = Packet(msg_type=msg_type, sequence=sequence,
                             acknowledgement=0, window_size=0, payload=encoded)
+            if self.key is not None:
+                packet = seal_packet(self.key, packet)
             self._socket.sendto(pack_packet(packet), self.server_address)
         return sequence
 
@@ -148,6 +157,8 @@ class UDPStreamClient:
         """
         if int(packet.msg_type) not in _FILE_TYPES:
             raise ValueError("send_packet accepts only file packet types")
+        if self.key is not None:
+            packet = seal_packet(self.key, packet)
         data = pack_packet(packet)
         with self._send_lock:
             if self._closed:
@@ -193,6 +204,9 @@ class UDPStreamClient:
                 continue
             try:
                 packet = unpack_packet(data)
+                if self.key is not None:
+                    # CryptoError is a ValueError, so a forged datagram is dropped below.
+                    packet = open_packet(self.key, packet)
                 kind = int(packet.msg_type)
                 if kind in _CHAT_TYPES:
                     value = json.loads(packet.payload.decode("utf-8"))
