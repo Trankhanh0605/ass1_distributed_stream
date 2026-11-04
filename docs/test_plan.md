@@ -129,9 +129,29 @@ python3 -m unittest tests/test_secure_channels.py
 - Encrypted UDP chat broadcast and unicast delivery with verified confidentiality.
 - Rejection and silent dropping of UDP datagrams carrying mismatched keys or modified payloads.
 
+### 4.8 Reliable File Transfer & Congestion Control Tests
+```bash
+python3 -m unittest tests/test_congestion.py tests/test_file_transfer.py
+```
+*Validates*:
+- Text, binary and zero-byte files (zero-byte sends no `FILE_DATA`), with and without AES-256-GCM.
+- Selective repeat under dropped `FILE_DATA` and `FILE_ACK`; chat is not blocked by a file transfer.
+- Fault injection: lost `FILE_COMPLETE OK` recovered by `CHECK`; duplicate ACKs and ACKs for unsent or out-of-range chunks ignored; `OK` with a wrong SHA-256 rejected.
+- Receiver rejection, cancel, pause/resume, duplicate file names, spoofed endpoints.
+- Constructor rejects invalid retry counts, window and size limits.
+
+### 4.9 Real Application Smoke Test (File Transfer)
+```bash
+python3 -m unittest tests/test_app_integration.py
+```
+*Validates*:
+- `run_server.py` starts as a real process with the file relay wired into `server_main.py`.
+- Clients log in through the encrypted TCP handshake and exchange files over UDP in both directions, including a zero-byte file.
+- The server shuts down cleanly on SIGINT (POSIX).
+
 ---
 
 ## 5. Phased Roadmap (Remaining Milestones)
-- **Day 3**: Reliable UDP file transfer with sliding window, selective repeat ACKs, and SHA-256 integrity checks (`tests/test_file_transfer.py`).
+- **Day 3**: Reliable UDP file transfer with sliding window, selective repeat ACKs, and SHA-256 integrity checks (`tests/test_file_transfer.py`, `tests/test_app_integration.py`). Done.
 - **Day 5**: GUI queue polling & thread safety integration tests.
 - **Day 6**: Stress and load testing with 15–20 concurrent simulated clients (`tests/simulate_clients.py`) and Technical Report PDF generation.

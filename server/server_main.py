@@ -6,6 +6,7 @@ import os
 from server.udp_streaming_server import UDPStreamingServer
 from server.tcp_control_server import TCPControlServer
 from server.session_manager import SessionManager
+from server.file_relay import ReliableFileRelay
 from common.crypto import derive_key
 from common.constants import (
   DEFAULT_BIND_HOST, 
@@ -72,12 +73,18 @@ def main (argv: list[str] | None=None)-> int:
     key=key,
   )
 
+  # Reliable file relay (Member 3): routes FILE_* packets between the
+  # authenticated sessions registered by the TCP control server.
+  file_relay = ReliableFileRelay(session_manager)
+
   udp_server=UDPStreamingServer(
     host=args.host, 
     port=args.udp_port,
     sessions=session_manager,
+    file_handler=file_relay,
     key=key,
   )
+  file_relay.bind(udp_server)
 
   stop_event = threading.Event()
 
@@ -99,7 +106,8 @@ def main (argv: list[str] | None=None)-> int:
 
     print(f"[SERVER] Control Server running on TCP {tcp_ip}:{tcp_port}")
     print(f"[SERVER] Streaming Server running on UDP {udp_ip}:{udp_port}")
-    print("[SERVER] Awaiting client connections... (Press Ctrl+C to stop)")
+    print("[SERVER] Reliable file relay enabled on the UDP streaming port")
+    print("[SERVER] Awaiting client connections... (Press Ctrl+C to stop)", flush=True)
 
     # 4. Wait until interuption signal
     stop_event.wait()

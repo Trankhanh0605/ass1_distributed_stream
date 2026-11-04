@@ -94,7 +94,8 @@ distributed-collab-app/
 │   ├── test_tcp_handshake.py       # [Member 1] TCP handshake integration tests
 │   ├── test_udp_protocol.py        # [Member 2] UDP protocol wire format tests
 │   ├── test_udp_streaming.py       # [Member 2] Chat streaming & isolation tests
-│   ├── test_file_transfer.py       # [Member 3] Lossy UDP transfer tests
+│   ├── test_file_transfer.py       # [Member 3] Lossy UDP transfer & fault-injection tests
+│   ├── test_app_integration.py     # [Member 3] Real run_server.py file-transfer smoke test
 │   ├── test_crypto.py              # [Member 4] AES-256-GCM & PBKDF2 encryption tests
 │   ├── test_heartbeat.py           # [Member 4] Keepalive & timeout monitor tests
 │   ├── test_secure_channels.py     # [Member 4] End-to-end encrypted channel tests
