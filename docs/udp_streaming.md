@@ -65,15 +65,9 @@ implement file routing, authorization, acknowledgements and reassembly. Use
 from the server socket after authorizing the destination.
 
 The packet header uses network byte order and CRC32 over the entire datagram
-with its checksum field zeroed to detect accidental corruption.
-
-For payload privacy and anti-tampering, **Member 4's AES-256-GCM encryption** is
-fully integrated at the socket boundary:
-- Pass `key` (derived via `common.crypto.derive_key(password)`) to `UDPStreamingServer`
-  and `UDPStreamClient`.
-- Chat payloads and file packets sent over the wire are encrypted and authenticated
-  with AAD covering `msg_type`, `sequence`, `acknowledgement`, and `window_size`.
-- `send_packet()`, `file_queue`, and callbacks operate on plaintext `Packet` instances;
-  sealing and opening happen transparently at `sendto` and `recvfrom`.
-- Datagrams with mismatched keys or altered payloads raise `CryptoError` (a subclass
-  of `ValueError`) and are dropped safely without halting receiver threads.
+with its checksum field zeroed. CRC32 detects accidental corruption, not
+malicious changes. Chat JSON and tokens are currently plaintext, and endpoint
+checks do not provide cryptographic authentication. File dispatch identifies a
+session by endpoint only. Member 4's authenticated encryption/key management
+and member 3's file authentication must be integrated before treating this as
+secure; avoid using real credentials on an untrusted network in the meantime.
