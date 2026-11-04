@@ -108,7 +108,7 @@ When encryption is enabled, `seal_packet()` replaces the plaintext payload with 
 +--------------------+-----------------------------------------------+--------------------+
 ```
 - **Nonce**: 12 cryptographically random bytes generated via `os.urandom(12)` per packet.
-- **Tag**: 16-byte Poly1305 / GCM authentication tag verifying ciphertext and AAD integrity.
+- **Tag**: 16-byte GCM authentication tag verifying ciphertext and AAD integrity.
 - **Total Overhead**: Exactly **28 bytes** added to the plaintext payload length.
 
 ### 5.3 Associated Authenticated Data (AAD) Protection

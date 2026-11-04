@@ -2,9 +2,11 @@ from __future__ import annotations
 import sys
 import signal
 import threading
+import os
 from server.udp_streaming_server import UDPStreamingServer
 from server.tcp_control_server import TCPControlServer
 from server.session_manager import SessionManager
+from common.crypto import derive_key
 from common.constants import (
   DEFAULT_BIND_HOST, 
   DEFAULT_TCP_PORT, 
@@ -36,8 +38,19 @@ def parse_args(argv: list[str]|  None=None) ->argparse.Namespace:
     default=DEFAULT_UDP_PORT, 
     help=f"UDP Streaming port (default: {DEFAULT_UDP_PORT})",
   )
+  parser.add_argument(
+    "--password",
+    default=os.environ.get("ST_PROTO_PASSWORD"),
+    help=(
+      "shared room password used to derive the AES-256-GCM key "
+      "(can also be set with ST_PROTO_PASSWORD)"
+    ),
+  )
 
-  return parser.parse_args(argv)
+  args = parser.parse_args(argv)
+  if not args.password:
+    parser.error("a shared room password is required via --password or ST_PROTO_PASSWORD")
+  return args
 
 def main (argv: list[str] | None=None)-> int: 
   logging.basicConfig(
@@ -46,6 +59,7 @@ def main (argv: list[str] | None=None)-> int:
   )
   
   args = parse_args(argv)
+  key = derive_key(args.password)
   
   # 1. Initialize shared state
   session_manager = SessionManager()
@@ -55,12 +69,14 @@ def main (argv: list[str] | None=None)-> int:
     host=args.host, 
     port=args.tcp_port, 
     session_manager=session_manager,
+    key=key,
   )
 
   udp_server=UDPStreamingServer(
     host=args.host, 
-    port=args.udp_port, 
-    sessions=session_manager
+    port=args.udp_port,
+    sessions=session_manager,
+    key=key,
   )
 
   stop_event = threading.Event()
@@ -108,4 +124,3 @@ def main (argv: list[str] | None=None)-> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-    
