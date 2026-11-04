@@ -90,9 +90,48 @@ To protect against corruption across UDP links:
 
 ---
 
-## 5. Payload Schemas
+## 5. Cryptographic Security Layer (AES-256-GCM & PBKDF2)
 
-### 5.1 Chat Messages (`0x10`, `0x11`)
+To satisfy **Rubric Step 8 (Security Layer)**, ST-Proto incorporates symmetric payload protection using **AES-256-GCM** (Authenticated Encryption with Associated Data).
+
+### 5.1 Key Derivation
+All peers and the server share a common room password. The 256-bit AES key is derived deterministically using **PBKDF2-HMAC-SHA256**:
+- **Salt**: 16-byte application salt (`APP_SALT = hashlib.sha256(b"ST-Proto").digest()[:16]`).
+- **Iterations**: `100,000` rounds.
+- **Derived Key Length**: 32 bytes (`AES_KEY_SIZE = 32`).
+
+### 5.2 Encrypted Payload Format
+When encryption is enabled, `seal_packet()` replaces the plaintext payload with an authenticated ciphertext blob:
+```
++--------------------+-----------------------------------------------+--------------------+
+|   Nonce (12 B)     |          Ciphertext (Variable Length)         |   GCM Tag (16 B)   |
++--------------------+-----------------------------------------------+--------------------+
+```
+- **Nonce**: 12 cryptographically random bytes generated via `os.urandom(12)` per packet.
+- **Tag**: 16-byte GCM authentication tag verifying ciphertext and AAD integrity.
+- **Total Overhead**: Exactly **28 bytes** added to the plaintext payload length.
+
+### 5.3 Associated Authenticated Data (AAD) Protection
+To prevent packet injection or tampering with unencrypted header fields, `_packet_aad()` binds 11 critical header bytes into the AES-GCM authentication calculation:
+- `msg_type` (`uint8` - 1 B)
+- `sequence` (`uint32` - 4 B)
+- `acknowledgement` (`uint32` - 4 B)
+- `window_size` (`uint16` - 2 B)
+- Packed format: `struct.pack("!BIIH", ...)` (11 bytes total).
+
+Any tampering with message types, sequence numbers, or window sizes in transit causes AES-GCM tag verification to fail, raising `CryptoError` and silently discarding the packet.
+
+### 5.4 Order of Operations
+- **Transmission Pipeline**:
+  $$\text{Plaintext Payload} \xrightarrow[\text{bind AAD}]{\text{seal\_packet()}} \text{Encrypted Payload} \xrightarrow[\text{compute CRC32}]{\text{pack\_packet()}} \text{Wire Datagram}$$
+- **Reception Pipeline**:
+  $$\text{Wire Datagram} \xrightarrow[\text{verify CRC32}]{\text{unpack\_packet()}} \text{Encrypted Packet} \xrightarrow[\text{verify Tag + AAD}]{\text{open\_packet()}} \text{Plaintext Packet}$$
+
+---
+
+## 6. Payload Schemas
+
+### 6.1 Chat Messages (`0x10`, `0x11`)
 Payload is a UTF-8 encoded JSON object:
 ```json
 {
@@ -103,7 +142,7 @@ Payload is a UTF-8 encoded JSON object:
 }
 ```
 
-### 5.2 Authentication (`0x01`, `0x02`)
+### 6.2 Authentication (`0x01`, `0x02`)
 - **`AUTH_REQ` (`0x01`) Payload**:
   ```json
   {
@@ -120,7 +159,7 @@ Payload is a UTF-8 encoded JSON object:
   }
   ```
 
-### 5.3 Active Peer Roster (`0x04`)
+### 6.3 Active Peer Roster (`0x04`)
 - **`USER_LIST_UPDATE` (`0x04`) Payload**:
   ```json
   {
@@ -131,7 +170,7 @@ Payload is a UTF-8 encoded JSON object:
   }
   ```
 
-### 5.4 File Transfer Chunking (`0x23` `FILE_DATA`)
+### 6.4 File Transfer Chunking (`0x23` `FILE_DATA`)
 Payload format defined for Member 3's reliable transfer engine:
 ```
 +--------------------+--------------------+----------------------------+
@@ -142,7 +181,7 @@ Payload format defined for Member 3's reliable transfer engine:
 
 ---
 
-## 6. Connection State Machine
+## 7. Connection State Machine
 
 ```mermaid
 stateDiagram-v2
