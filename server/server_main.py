@@ -55,7 +55,7 @@ def main():
     args = parser.parse_args()
     app = DemoServer(args.host, args.tcp_port, args.udp_port, args.room_password).start()
     print(f"Demo server ready, TCP {app.tcp_port}, UDP {app.udp_port}", flush=True)
-    print("Ctrl+C to stop. This demo does not replace server/server_main.py.", flush=True)
+    print("Ctrl+C to stop.", flush=True)
     try:
         threading.Event().wait()
     except KeyboardInterrupt:
