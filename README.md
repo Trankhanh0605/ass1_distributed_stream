@@ -1,5 +1,5 @@
 # Quickstart Guide
-**Assume that you are using venv as the project default vitual environment, you can use conda if I like**
+**Assume that you are using venv as the project default vitual environment, you can use conda if you like**
 ### Prerequisites & Installation
 Python 3.10+ (or Python 3.9+) is recommended.
 
