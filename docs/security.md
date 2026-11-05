@@ -16,11 +16,9 @@ limitations that were accepted on purpose for the current scope.
 - **Where it is applied:** at the socket boundary. `seal_packet` runs just before `pack_packet`, and
   `open_packet` runs just after `unpack_packet`, on both the TCP control channel and the UDP streaming
   channel. Handlers, queues and the GUI only ever see plaintext packets.
-- **Server configuration:** `run_server.py` requires a shared room password through `--password` or the
-  `ST_PROTO_PASSWORD` environment variable. It derives one key and passes it to both the TCP and UDP servers,
-  so the default server entry point cannot silently run without encryption. Clients must derive and use the same
-  key. A key on one side only means no login. A packet that fails decryption raises `CryptoError`, a `ValueError`,
-  so the existing receive loops drop it like any other malformed packet.
+- **Opt-in:** encryption is on only when the same `key` is passed to both the server and the client. A key on
+  one side only means no login. A packet that fails decryption raises `CryptoError`, a `ValueError`, so the
+  existing receive loops drop it like any other malformed packet.
 - **Size limit:** because of the 28-byte overhead, `seal_packet` rejects a payload larger than
   `MAX_PAYLOAD_SIZE - 28` (65459 bytes) with a `CryptoError`. File transfer sends 1024-byte chunks and chat
   messages are short, so this limit is not reached in normal use.

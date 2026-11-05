@@ -323,10 +323,8 @@ flowchart LR
 ### 2. Starting the Server
 Open a terminal and run:
 ```bash
-python3 run_server.py --host 0.0.0.0 --tcp-port 8000 --udp-port 8001 --password room-secret
+python3 run_server.py --host 0.0.0.0 --tcp-port 8000 --udp-port 8001
 ```
-The password can also be supplied through the `ST_PROTO_PASSWORD` environment variable. The server derives
-the shared AES-256-GCM key and enables encryption on both TCP and UDP channels.
 *Expected Output*:
 ```
 [SERVER] Control Server running on TCP 0.0.0.0:8000
