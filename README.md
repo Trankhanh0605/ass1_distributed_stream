@@ -54,7 +54,7 @@ To do that, in macOS, open terminal and run `ipconfig getifaddr en0` to find the
 
 ## 3. Activate Virtual Environment
    ```bash
-   .\venv\Scripts\activate
+   .\.venv\Scripts\activate
    ```
 
 ## 4. Install Dependencies
