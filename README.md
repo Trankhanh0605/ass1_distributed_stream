@@ -12,7 +12,7 @@ cd ass1_distributed_stream
 Recommended: Running this project in virtual environments.
 ```bash
 python3 -m venv venv
-source venv/bin/activate
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
