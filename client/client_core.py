@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -38,6 +39,11 @@ class ClientCore:
         self._udp: Optional[UDPStreamClient] = None
         self._files: Optional[ReliableFileTransfer] = None
         self._connected = False
+        # True after the server is lost: chat and files go directly to peers.
+        self._p2p = False
+        self._name: Optional[str] = None            # login name, set before login completes
+        self._server_ip: Optional[str] = None
+        self._peer_table: dict[str, tuple[str, int]] = {}
         self._users: list[str] = []
         self._events: queue.Queue[dict] = queue.Queue()
         self._lock = threading.RLock()
@@ -48,6 +54,12 @@ class ClientCore:
     def is_connected(self) -> bool:
         with self._lock:
             return self._connected
+
+    @property
+    def is_p2p(self) -> bool:
+        """True while the server is lost and peers talk to each other directly."""
+        with self._lock:
+            return self._connected and self._p2p
 
     def configure(self, *, server_host: Optional[str] = None,
                   tcp_port: Optional[int] = None, udp_port: Optional[int] = None,
@@ -82,6 +94,9 @@ class ClientCore:
                                         on_user_list_update=self._on_roster,
                                         on_disconnect=self._on_connection_lost)
             tcp = self._tcp
+            self._name = username
+            self._p2p = False
+            self._peer_table = {}
         udp = None
         files = None
         try:
@@ -90,6 +105,8 @@ class ClientCore:
                 bind_address=("0.0.0.0", 0), on_message=self._on_chat,
                 key=tcp.key,
             )
+            udp.username = username
+            self._server_ip = udp.server_address[0]
             tcp.connect()
             token = tcp.authenticate(username, udp.local_address[1])
             udp.token = token
@@ -105,6 +122,8 @@ class ClientCore:
                 self._files = files
                 self.username = username
                 self._connected = True
+                # The roster usually arrives before this point: apply what we have.
+                udp.set_peers(self._peer_table)
             self._emit("roster", users=self.get_online_users())
             self._emit("status", connected=True, text=f"Connected as {username}")
         except Exception as exc:
@@ -117,6 +136,8 @@ class ClientCore:
                 if self._tcp is tcp:
                     self._tcp = None
                 self.username = None
+                self._name = None
+                self._peer_table = {}
                 self._users = []
                 self._connected = False
             self._emit("error", text=f"Login failed: {exc}")
@@ -126,20 +147,72 @@ class ClientCore:
         self._events.put({"type": event_type, **data})
 
     def _on_roster(self, users: list[dict]) -> None:
-        names = sorted({item["username"] for item in users
-                        if isinstance(item, dict) and isinstance(item.get("username"), str)
-                        and item.get("status", "online") == "online"})
+        online = [item for item in users
+                  if isinstance(item, dict) and isinstance(item.get("username"), str)
+                  and item.get("status", "online") == "online"]
+        names = sorted({item["username"] for item in online})
+        table: dict[str, tuple[str, int]] = {}
+        for item in online:
+            endpoint = self._peer_endpoint(item.get("ip"), item.get("udp_port"))
+            if endpoint is not None and item["username"] != self._name:
+                table[item["username"]] = endpoint
         with self._lock:
             self._users = names
+            self._peer_table = table
+            if self._udp is not None:
+                self._udp.set_peers(table)
         self._emit("roster", users=names)
 
+    def _peer_endpoint(self, ip, port) -> Optional[tuple[str, int]]:
+        """Return a usable (ip, port) for a roster entry, or None if it has none.
+
+        A client that runs on the server's own machine registers as 127.0.0.1.
+        Other machines cannot reach that address, so they use the server's IP.
+        """
+        if not isinstance(ip, str) or not ip:
+            return None
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return None
+        server_ip = self._server_ip or ""
+        if ip.startswith("127.") and server_ip and not server_ip.startswith("127."):
+            ip = server_ip
+        return ip, port
+
     def _on_chat(self, packet: dict) -> None:
+        private = int(packet["msg_type"]) == int(MsgType.CHAT_UNICAST)
+        if packet.get("history"):
+            # Replayed from the server's saved history after login.
+            ts = packet.get("ts")
+            stamp = time.strftime("%d/%m %H:%M", time.localtime(ts))
+            self._emit("chat", sender=packet["sender"],
+                       recipient=packet.get("recipient"),
+                       text=f"[{stamp}] {packet['message']}", private=private,
+                       outgoing=(packet["sender"] == self._name),
+                       history=True, ts=ts)
+            return
         self._emit("chat", sender=packet["sender"],
                    recipient=packet.get("recipient"), text=packet["message"],
-                   private=(int(packet["msg_type"]) == int(MsgType.CHAT_UNICAST)),
-                   outgoing=False)
+                   private=private, outgoing=False)
 
     def _on_connection_lost(self, reason: str) -> None:
+        udp = None
+        with self._lock:
+            candidate = self._udp
+            if (self._connected and not self._p2p and candidate is not None
+                    and candidate.key is not None and candidate.peer_names()):
+                udp = candidate
+        if udp is not None:
+            try:
+                udp.enter_p2p()
+            except RuntimeError:
+                udp = None
+        if udp is not None:
+            with self._lock:
+                self._p2p = True
+            self._emit("status", connected=True, p2p=True,
+                       text=f"Server offline ({reason}): peer-to-peer mode with "
+                            f"{len(udp.peer_names())} peer(s)")
+            return
         with self._lock:
             self._connected = False
             self._users = []
@@ -236,6 +309,9 @@ class ClientCore:
             self._udp = None
             self._tcp = None
             self._connected = False
+            self._p2p = False
+            self._name = None
+            self._peer_table = {}
             self.username = None
             self._users = []
             self._transfer_callbacks.clear()

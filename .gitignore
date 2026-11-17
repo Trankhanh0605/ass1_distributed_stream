@@ -1,3 +1,6 @@
 .venv
 __pycache__
 .DS_Store
+
+chat_history.jsonl
+*.jsonl.tmp

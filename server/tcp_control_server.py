@@ -5,7 +5,7 @@ import json
 import logging
 import socket
 import threading
-from typing import Optional
+from typing import Callable, Optional
 
 from common.constants import (
     DEFAULT_BIND_HOST,
@@ -41,10 +41,13 @@ class TCPControlServer:
         port: int = DEFAULT_TCP_PORT,
         session_manager: Optional[SessionManager] = None,
         key: Optional[bytes] = None,
+        on_login: Optional[Callable[[Session], None]] = None,
     ) -> None:
         self.host = host
         self.port = port
         self.key = key
+        # Called with the new Session after a successful login (e.g. history replay).
+        self.on_login = on_login
         self.session_manager = session_manager or SessionManager()
         self._server_socket: Optional[socket.socket] = None
         self._stopping = threading.Event()
@@ -161,6 +164,12 @@ class TCPControlServer:
 
                         # Notify all clients of new roster
                         self.broadcast_user_list()
+                        if self.on_login is not None:
+                            try:
+                                self.on_login(session)
+                            except Exception:
+                                # A failed replay must never drop a valid login.
+                                logger.exception("on_login callback failed for '%s'", username)
                     except (ValueError, TypeError, AttributeError) as exc:
                         # Bad JSON, bad fields, duplicate username, invalid UDP port.
                         # Socket errors are deliberately not caught here; see below.
@@ -206,7 +215,9 @@ class TCPControlServer:
         """Broadcast updated online roster (MsgType.USER_LIST_UPDATE) to all connected clients."""
         sessions = self.session_manager.list_sessions()
         user_list = [
-            {"username": s.username, "ip": s.udp_address[0], "status": "online"}
+            # udp_port lets clients message each other directly if the server is lost.
+            {"username": s.username, "ip": s.udp_address[0],
+             "udp_port": s.udp_address[1], "status": "online"}
             for s in sessions
         ]
         payload = json.dumps({"users": user_list}).encode("utf-8")
