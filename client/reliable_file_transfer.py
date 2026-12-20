@@ -11,6 +11,11 @@ The server.file_relay module maps each transfer_id to an authorized recipient.
 This is Selective Repeat ARQ with bounded in-flight chunks, per-chunk ACKs,
 adaptive RTO, CUBIC-inspired congestion control, and RTT-based pacing.
 
+Peer-to-peer fallback: when ``udp_client.p2p_mode`` is True (the server was
+lost) every packet goes straight to the other client with ``send_packet(...,
+peer=name)`` and carries no session token. Packets that arrive directly are
+``PeerPacket`` objects; their ``peer`` must match the transfer's counterpart.
+
 Use one ReliableFileTransfer per UDPStreamClient; it consumes file_queue in its
 own worker. Do not also consume that queue in the GUI. Progress callbacks are
 invoked off the GUI thread: schedule UI changes through the GUI event loop.
@@ -125,6 +130,7 @@ class _Incoming:
     complete: bool = False
     result: Optional[TransferResult] = None
     last_progress: float = 0.0
+    direct: bool = False  # The offer arrived straight from the peer, not via the server.
 
 
 class ReliableFileTransfer:
@@ -234,12 +240,27 @@ class ReliableFileTransfer:
         except Exception:
             log.exception('file progress callback failed')
 
-    def _send_control(self, kind, file_id, **kwargs) -> None:
-        body = {'token': self.udp.token, 'transfer_id': file_id, **kwargs}
-        self.udp.send_packet(Packet(kind, sequence=file_id,
-                                    window_size=self.recv_window,
-                                    payload=json.dumps(body, separators=(',', ':'),
-                                                       ensure_ascii=False).encode('utf-8')))
+    def _route(self, peer: Optional[str], direct: bool = False) -> Optional[str]:
+        """Peer to address directly, or None to send through the server."""
+        if peer and (direct or getattr(self.udp, 'p2p_mode', False)):
+            return peer
+        return None
+
+    def _tx(self, packet: Packet, target: Optional[str]) -> None:
+        if target is None:
+            self.udp.send_packet(packet)
+        else:
+            self.udp.send_packet(packet, peer=target)
+
+    def _send_control(self, kind, file_id, *, peer=None, direct=False, **kwargs) -> None:
+        target = self._route(peer, direct)
+        body = {'transfer_id': file_id, **kwargs}
+        if target is None:
+            body = {'token': self.udp.token, **body}  # never sent to peers
+        self._tx(Packet(kind, sequence=file_id,
+                        window_size=self.recv_window,
+                        payload=json.dumps(body, separators=(',', ':'),
+                                           ensure_ascii=False).encode('utf-8')), target)
 
     def _dispatch_loop(self) -> None:
         while not self._stop.is_set():
@@ -265,8 +286,12 @@ class ReliableFileTransfer:
     def _forward_outgoing(self, packet: Packet) -> None:
         with self._lock:
             handle = self._outgoing.get(packet.sequence)
-        if handle is not None:
-            handle._events.put(packet)
+        if handle is None:
+            return
+        peer = getattr(packet, 'peer', '')
+        if peer and peer != handle.recipient:
+            return  # a different client must not steer someone else's transfer
+        handle._events.put(packet)
 
     @staticmethod
     def _body(packet: Packet) -> Optional[dict]:
@@ -290,6 +315,10 @@ class ReliableFileTransfer:
         fid = packet.sequence
         sender, name = body.get('sender'), body.get('name')
         size, count, digest = body.get('size'), body.get('total_chunks'), body.get('sha256')
+        peer = getattr(packet, 'peer', '')
+        if peer and sender != peer:
+            return  # a direct offer may only name its true sender
+        direct = bool(peer)
         if (fid == 0 or not isinstance(sender, str) or not sender
             or not isinstance(name, str) or not name or len(name) > 255
             or not isinstance(size, int) or isinstance(size, bool)
@@ -305,7 +334,7 @@ class ReliableFileTransfer:
         if current is not None:
             # Duplicate OFFER: re-ACK without losing already received chunks.
             if (current.sender, current.name, current.size, current.digest) == (sender, name, size, digest):
-                self._send_control(MsgType.FILE_ACCEPT, fid)
+                self._send_control(MsgType.FILE_ACCEPT, fid, peer=sender, direct=current.direct or direct)
                 if current.complete:
                     self._notify_complete(fid, current)
             return
@@ -317,19 +346,21 @@ class ReliableFileTransfer:
                 log.exception('accept_file callback failed')
                 allow = False
         if not allow:
-            self._send_control(MsgType.FILE_REJECT, fid, reason='recipient rejected file')
+            self._send_control(MsgType.FILE_REJECT, fid, peer=sender, direct=direct,
+                               reason='recipient rejected file')
             return
         self.download_dir.mkdir(parents=True, exist_ok=True)
         temp_path = self.download_dir / f'.st-{fid:08x}-{uuid.uuid4().hex}.part'
         try:
             stream = open(temp_path, 'xb+')
         except OSError:
-            self._send_control(MsgType.FILE_REJECT, fid, reason='cannot open output file')
+            self._send_control(MsgType.FILE_REJECT, fid, peer=sender, direct=direct,
+                               reason='cannot open output file')
             return
         incoming = _Incoming(sender, name, size, count, digest, temp_path,
-                             stream, set())
+                             stream, set(), direct=direct)
         self._incoming[fid] = incoming
-        self._send_control(MsgType.FILE_ACCEPT, fid)
+        self._send_control(MsgType.FILE_ACCEPT, fid, peer=sender, direct=direct)
         self._emit(fid, 'receive', name, 0, size, 'receiving')
         if count == 0:
             self._finalize(fid, incoming)
@@ -339,6 +370,11 @@ class ReliableFileTransfer:
         state = self._incoming.get(fid)
         if state is None or len(packet.payload) < _CHUNK_PREFIX.size:
             return
+        peer = getattr(packet, 'peer', '')
+        if peer and peer != state.sender:
+            return
+        if peer:
+            state.direct = True
         idx, total = _CHUNK_PREFIX.unpack_from(packet.payload)
         if (idx != packet.sequence or total != state.count or idx >= total
             or len(packet.payload) != _CHUNK_PREFIX.size + min(
@@ -352,7 +388,8 @@ class ReliableFileTransfer:
                 state.received.add(idx)
                 state.received_bytes += len(data)
             except OSError:
-                self._send_control(MsgType.FILE_REJECT, fid, reason='disk write failed')
+                self._send_control(MsgType.FILE_REJECT, fid, peer=state.sender,
+                                   direct=state.direct, reason='disk write failed')
                 self._discard(state)
                 self._incoming.pop(fid, None)
                 return
@@ -361,27 +398,37 @@ class ReliableFileTransfer:
                 self._emit(fid, 'receive', state.name, state.received_bytes,
                            state.size, 'receiving')
                 state.last_progress = now
-        self._send_ack(fid, idx)
+        self._send_ack(fid, idx, state)
         if not state.complete and len(state.received) == state.count:
             self._finalize(fid, state)
         elif state.complete:
             self._notify_complete(fid, state)
 
-    def _send_ack(self, file_id: int, index: int) -> None:
-        body = {'token': self.udp.token, 'transfer_id': file_id}
-        self.udp.send_packet(Packet(MsgType.FILE_ACK, sequence=file_id,
-                                    acknowledgement=index,
-                                    window_size=self.recv_window,
-                                    payload=json.dumps(body, separators=(',', ':')).encode()))
+    def _send_ack(self, file_id: int, index: int, state: _Incoming) -> None:
+        target = self._route(state.sender, state.direct)
+        body = {'transfer_id': file_id}
+        if target is None:
+            body = {'token': self.udp.token, **body}
+        self._tx(Packet(MsgType.FILE_ACK, sequence=file_id,
+                        acknowledgement=index,
+                        window_size=self.recv_window,
+                        payload=json.dumps(body, separators=(',', ':')).encode()), target)
 
     def _receive_completion_check(self, packet: Packet) -> None:
         state = self._incoming.get(packet.sequence)
+        peer = getattr(packet, 'peer', '')
+        if state is not None and peer and peer != state.sender:
+            return
         if state is not None and state.complete:
             self._notify_complete(packet.sequence, state)
 
     def _incoming_rejection(self, packet: Packet) -> None:
-        state = self._incoming.pop(packet.sequence, None)
-        if state is not None and not state.complete:
+        state = self._incoming.get(packet.sequence)
+        peer = getattr(packet, 'peer', '')
+        if state is None or (peer and peer != state.sender):
+            return
+        self._incoming.pop(packet.sequence, None)
+        if not state.complete:
             self._discard(state)
 
     def _finalize(self, fid: int, state: _Incoming) -> None:
@@ -405,14 +452,16 @@ class ReliableFileTransfer:
                     log.exception('received_callback failed')
         except (OSError, FileTransferError) as exc:
             log.warning('File integrity/finalization failed: %s', exc)
-            self._send_control(MsgType.FILE_COMPLETE, fid, status='ERROR')
+            self._send_control(MsgType.FILE_COMPLETE, fid, peer=state.sender,
+                               direct=state.direct, status='ERROR')
             self._discard(state)
             self._incoming.pop(fid, None)
             return
         self._notify_complete(fid, state)
 
     def _notify_complete(self, fid: int, state: _Incoming) -> None:
-        self._send_control(MsgType.FILE_COMPLETE, fid, status='OK', sha256=state.digest)
+        self._send_control(MsgType.FILE_COMPLETE, fid, peer=state.sender,
+                           direct=state.direct, status='OK', sha256=state.digest)
 
     def _unused_path(self, name: str) -> Path:
         path = self.download_dir / name
@@ -444,7 +493,7 @@ class ReliableFileTransfer:
             if isinstance(exc, FileTransferError) or handle._cancelled.is_set():
                 try:
                     self._send_control(MsgType.FILE_REJECT, handle.transfer_id,
-                                       reason=str(exc)[:140])
+                                       peer=handle.recipient, reason=str(exc)[:140])
                 except Exception:
                     pass
             self._emit(handle.transfer_id, 'send', handle.path.name,
@@ -475,6 +524,8 @@ class ReliableFileTransfer:
         digest = _hash_file(path)
         offer = {'recipient': handle.recipient, 'name': path.name,
                  'size': size, 'total_chunks': chunks, 'sha256': digest}
+        if self._route(handle.recipient) is not None:
+            offer['sender'] = self.udp.username  # no server to stamp the sender
         self._emit(fid, 'send', path.name, 0, size, 'offering')
         # Sender retries OFFER (receiver repeats ACCEPT on duplicate OFFER).
         early: list[Packet] = []
@@ -482,7 +533,7 @@ class ReliableFileTransfer:
         receiver_window = DEFAULT_WINDOW_SIZE
         for attempt in range(self.offer_retries):
             self._wait_if_paused(handle)
-            self._send_control(MsgType.FILE_OFFER, fid, **offer)
+            self._send_control(MsgType.FILE_OFFER, fid, peer=handle.recipient, **offer)
             until = time.monotonic() + 0.7
             while time.monotonic() < until:
                 self._check_cancel(handle)
@@ -570,9 +621,10 @@ class ReliableFileTransfer:
                     data = stream.read(FILE_CHUNK_SIZE)
                     if len(data) != min(FILE_CHUNK_SIZE, size - next_idx * FILE_CHUNK_SIZE):
                         raise FileTransferError('source file changed during transfer')
-                    self.udp.send_packet(Packet(MsgType.FILE_DATA, sequence=next_idx,
-                                               acknowledgement=fid,
-                                               payload=_CHUNK_PREFIX.pack(next_idx, chunks) + data))
+                    self._tx(Packet(MsgType.FILE_DATA, sequence=next_idx,
+                                    acknowledgement=fid,
+                                    payload=_CHUNK_PREFIX.pack(next_idx, chunks) + data),
+                             self._route(handle.recipient))
                     inflight[next_idx] = (time.monotonic(), 0, time.monotonic())
                     next_idx += 1
                     next_send_time = time.monotonic() + cc.pacing_interval
@@ -591,9 +643,10 @@ class ReliableFileTransfer:
                             raise FileTransferError(f'chunk {i} exceeded retry limit')
                         stream.seek(i * FILE_CHUNK_SIZE)
                         data = stream.read(min(FILE_CHUNK_SIZE, size-i*FILE_CHUNK_SIZE))
-                        self.udp.send_packet(Packet(MsgType.FILE_DATA, sequence=i,
-                                                   acknowledgement=fid,
-                                                   payload=_CHUNK_PREFIX.pack(i, chunks) + data))
+                        self._tx(Packet(MsgType.FILE_DATA, sequence=i,
+                                        acknowledgement=fid,
+                                        payload=_CHUNK_PREFIX.pack(i, chunks) + data),
+                                 self._route(handle.recipient))
                         inflight[i] = (time.monotonic(), tries+1, None)
                         total_retries += 1
                         # Avoid a large retransmission burst.
@@ -605,7 +658,8 @@ class ReliableFileTransfer:
                     if now - last_check >= 0.65:
                         if check_attempts >= self.completion_retries:
                             raise FileTransferError('receiver completion confirmation timed out')
-                        self._send_control(MsgType.FILE_COMPLETE, fid, status='CHECK')
+                        self._send_control(MsgType.FILE_COMPLETE, fid,
+                                           peer=handle.recipient, status='CHECK')
                         check_attempts += 1
                         last_check = now
                 self._check_cancel(handle)

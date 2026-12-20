@@ -125,11 +125,14 @@ Payload is a UTF-8 encoded JSON object:
   ```json
   {
     "users": [
-      {"username": "Alice", "ip": "192.168.1.10", "status": "online"},
-      {"username": "Bob", "ip": "192.168.1.11", "status": "online"}
+      {"username": "Alice", "ip": "192.168.1.10", "udp_port": 51000, "status": "online"},
+      {"username": "Bob", "ip": "192.168.1.11", "udp_port": 51001, "status": "online"}
     ]
   }
   ```
+  `udp_port` is each client's registered UDP port. Clients keep it so they can
+  message each other directly if the server is lost (see
+  [p2p_fallback_and_history.md](p2p_fallback_and_history.md)). Older clients ignore it.
 
 ### 5.4 File Transfer Chunking (`0x23` `FILE_DATA`)
 Payload format defined for Member 3's reliable transfer engine:

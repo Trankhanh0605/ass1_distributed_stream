@@ -11,6 +11,7 @@ import logging
 import queue
 import socket
 import threading
+from dataclasses import dataclass
 
 from common.constants import (
     CLIENT_UDP_PORT,
@@ -29,6 +30,18 @@ _FILE_TYPES = frozenset(range(0x20, 0x26))
 _CHAT_TYPES = frozenset((int(MsgType.CHAT_BROADCAST), int(MsgType.CHAT_UNICAST)))
 
 
+@dataclass(frozen=True)
+class PeerPacket(Packet):
+    """A file packet that arrived directly from another client, not the server.
+
+    ``peer`` is the username the sender's address maps to in the roster. It is
+    only set after the datagram decrypted with the room key, so the file
+    engine can trust it as much as it trusts the key.
+    """
+
+    peer: str = ""
+
+
 class UDPStreamClient:
     """Send chat datagrams and dispatch incoming packets on a background thread.
 
@@ -45,6 +58,12 @@ class UDPStreamClient:
     datagram and must match the server's key. Datagrams that fail to decrypt
     are ignored. ``send_packet`` and ``file_queue`` always carry plaintext
     packets; encryption is applied at the socket boundary.
+
+    Peer-to-peer fallback: ``set_peers`` stores the other clients' UDP
+    endpoints (from the roster). After the server is lost, ``enter_p2p``
+    switches chat to direct datagrams to those endpoints. Direct datagrams
+    are accepted only when a key is set and they decrypt, so the shared room
+    key is the only authentication between peers.
     """
 
     def __init__(self, server_address, token,
@@ -56,6 +75,11 @@ class UDPStreamClient:
         self.server_address = (socket.gethostbyname(server_address[0]),
                                int(server_address[1]))
         self.token = token
+        self.username = None            # set by the application after login
+        self.p2p_mode = False           # True once the server is lost
+        self._peers = {}                # username -> (ip, port)
+        self._peer_names = {}           # (ip, port) -> username
+        self._peer_lock = threading.Lock()
         self.on_message = on_message
         self.on_file_packet = on_file_packet
         self.message_queue = queue.Queue()
@@ -116,6 +140,37 @@ class UDPStreamClient:
 
     close = stop
 
+    def set_peers(self, peers):
+        """Replace the table of other clients' UDP endpoints (username -> (ip, port))."""
+        table = {}
+        for name, address in dict(peers).items():
+            if (isinstance(name, str) and name and name != self.username
+                    and isinstance(address, tuple) and len(address) == 2):
+                table[name] = (str(address[0]), int(address[1]))
+        with self._peer_lock:
+            self._peers = table
+            self._peer_names = {address: name for name, address in table.items()}
+
+    def peer_names(self):
+        with self._peer_lock:
+            return sorted(self._peers)
+
+    def enter_p2p(self):
+        """Send chat and file packets directly to peers from now on."""
+        if self.key is None:
+            raise RuntimeError("peer-to-peer mode requires an encryption key")
+        if not self.username:
+            raise RuntimeError("username must be set before peer-to-peer mode")
+        self.p2p_mode = True
+
+    def _peer_at(self, address):
+        with self._peer_lock:
+            return self._peer_names.get(address)
+
+    def _peer_address(self, name):
+        with self._peer_lock:
+            return self._peers.get(name)
+
     def _next_sequence(self):
         sequence = self._sequence
         self._sequence = (sequence + 1) & 0xFFFFFFFF
@@ -124,21 +179,42 @@ class UDPStreamClient:
     def _send_chat(self, msg_type, message, recipient=None):
         if not isinstance(message, str) or not message:
             raise ValueError("message must be a non-empty string")
-        payload = {"token": self.token, "message": message}
+        if recipient is not None and (not isinstance(recipient, str) or not recipient):
+            raise ValueError("recipient must be a non-empty string")
+        direct = self.p2p_mode
+        if direct:
+            # Never put the server-issued token in a datagram aimed at peers.
+            payload = {"sender": self.username, "message": message}
+        else:
+            payload = {"token": self.token, "message": message}
         if recipient is not None:
-            if not isinstance(recipient, str) or not recipient:
-                raise ValueError("recipient must be a non-empty string")
             payload["recipient"] = recipient
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         with self._send_lock:
             if self._closed:
                 raise RuntimeError("client is closed")
+            if direct:
+                if recipient is None:
+                    destinations = [a for _, a in sorted(self._peers.items())]
+                else:
+                    address = self._peer_address(recipient)
+                    if address is None:
+                        raise ConnectionError(f"{recipient} is not a known peer")
+                    destinations = [address]
             sequence = self._next_sequence()
             packet = Packet(msg_type=msg_type, sequence=sequence,
                             acknowledgement=0, window_size=0, payload=encoded)
             if self.key is not None:
                 packet = seal_packet(self.key, packet)
-            self._socket.sendto(pack_packet(packet), self.server_address)
+            data = pack_packet(packet)
+            if direct:
+                for address in destinations:
+                    try:
+                        self._socket.sendto(data, address)
+                    except OSError:
+                        logger.debug("Could not send direct chat to %s", address, exc_info=True)
+            else:
+                self._socket.sendto(data, self.server_address)
         return sequence
 
     def send_broadcast(self, message):
@@ -149,21 +225,31 @@ class UDPStreamClient:
             raise ValueError("recipient must be a non-empty string")
         return self._send_chat(MsgType.CHAT_UNICAST, message, recipient)
 
-    def send_packet(self, packet):
+    def send_packet(self, packet, peer=None):
         """Send a prebuilt packet (e.g. file data) without queuing chat behind it.
 
         File reliability, routing and authentication are owned by the file
         transfer component. This method does not alter its packet or sequence.
+        With ``peer`` (a username) the packet goes straight to that client's
+        endpoint instead of the server; this needs a key and a known peer.
         """
         if int(packet.msg_type) not in _FILE_TYPES:
             raise ValueError("send_packet accepts only file packet types")
+        if peer is None:
+            destination = self.server_address
+        else:
+            if self.key is None:
+                raise ConnectionError("direct transfer requires an encryption key")
+            destination = self._peer_address(peer)
+            if destination is None:
+                raise ConnectionError(f"{peer} is not a known peer")
         if self.key is not None:
             packet = seal_packet(self.key, packet)
         data = pack_packet(packet)
         with self._send_lock:
             if self._closed:
                 raise RuntimeError("client is closed")
-            self._socket.sendto(data, self.server_address)
+            self._socket.sendto(data, destination)
 
     @staticmethod
     def _notify(callback, value):
@@ -200,8 +286,13 @@ class UDPStreamClient:
                 if not self._stopping.is_set():
                     logger.exception("UDP receive failed")
                 break
+            source = None
             if address != self.server_address:
-                continue
+                # Another client: only trusted when it is on the roster and the
+                # datagram authenticates with the shared room key.
+                source = self._peer_at(address)
+                if source is None or self.key is None:
+                    continue
             try:
                 packet = unpack_packet(data)
                 if self.key is not None:
@@ -219,13 +310,32 @@ class UDPStreamClient:
                             not isinstance(message, str) or not message or
                             (recipient is not None and not isinstance(recipient, str))):
                         continue
+                    if source is not None:
+                        # A peer may only speak as itself, to us or to everyone.
+                        if sender != source:
+                            continue
+                        if kind == int(MsgType.CHAT_UNICAST):
+                            if recipient != self.username:
+                                continue
+                        elif recipient is not None:
+                            continue
                     event = {"sender": sender, "recipient": recipient,
                              "message": message, "sequence": packet.sequence,
                              "msg_type": packet.msg_type}
+                    # Replayed history is honoured only when it comes from the server.
+                    if source is None and value.get("history") is True:
+                        ts = value.get("ts")
+                        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                            event["history"] = True
+                            event["ts"] = float(ts)
                     self.last_sequence[sender] = packet.sequence
                     self.message_queue.put(event)
                     self._queue_callback(self.on_message, self._message_callbacks, event)
                 elif kind in _FILE_TYPES:
+                    if source is not None:
+                        packet = PeerPacket(packet.msg_type, packet.sequence,
+                                            packet.acknowledgement, packet.window_size,
+                                            packet.payload, source)
                     self.file_queue.put(packet)
                     self._queue_callback(self.on_file_packet, self._file_callbacks, packet)
             except (ValueError, TypeError, UnicodeError, KeyError, AttributeError, RecursionError):

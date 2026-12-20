@@ -119,12 +119,15 @@ class UDPStreamingServer:
         file_handler: Optional[FileHandler] = None,
         file_queue_size: int = FILE_QUEUE_SIZE,
         key: Optional[bytes] = None,
+        history=None,
     ) -> None:
         if sessions is None:
             raise ValueError("a session registry is required")
         if file_queue_size <= 0:
             raise ValueError("file_queue_size must be positive")
         self.key = key
+        # Optional ChatHistory: delivered chat is recorded and replayed at login.
+        self.history = history
         self.sessions = sessions
         self.file_handler = file_handler
         self._file_queue: queue.Queue[tuple[Packet, Session, Address]] = queue.Queue(file_queue_size)
@@ -236,6 +239,14 @@ class UDPStreamingServer:
                 return
             target = self.sessions.get_by_username(recipient)
             targets = [target] if target is not None else []
+        if self.history is not None and (
+                packet.msg_type == MsgType.CHAT_BROADCAST or targets):
+            try:
+                self.history.append(
+                    "broadcast" if packet.msg_type == MsgType.CHAT_BROADCAST else "unicast",
+                    sender.username, message, recipient)
+            except ValueError:
+                logger.debug("Chat message not recorded in history", exc_info=True)
         outgoing = json.dumps(
             {"sender": sender.username, "recipient": recipient, "message": message},
             ensure_ascii=False, separators=(",", ":"),
@@ -249,6 +260,34 @@ class UDPStreamingServer:
                 self._socket.sendto(data, target.udp_address)
             except OSError:
                 logger.debug("Could not send UDP chat to %s", target.username, exc_info=True)
+
+    def send_history(self, session: Session, limit: int = 50) -> int:
+        """Replay recent chat to a freshly logged-in client; return messages sent.
+
+        Called by the TCP control layer right after login. Each message is an
+        ordinary chat datagram carrying ``"history": true`` and its original
+        timestamp. Delivery is best effort, like all chat.
+        """
+        if self.history is None or self._closed:
+            return 0
+        sent = 0
+        for entry in self.history.recent_for(session.username, limit):
+            kind = (MsgType.CHAT_BROADCAST if entry["kind"] == "broadcast"
+                    else MsgType.CHAT_UNICAST)
+            body = json.dumps(
+                {"sender": entry["sender"], "recipient": entry["recipient"],
+                 "message": entry["message"], "history": True, "ts": entry["ts"]},
+                ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            outgoing = Packet(kind, payload=body)
+            if self.key is not None:
+                outgoing = seal_packet(self.key, outgoing)
+            try:
+                self._socket.sendto(pack_packet(outgoing), session.udp_address)
+                sent += 1
+            except OSError:
+                logger.debug("Could not replay history to %s", session.username, exc_info=True)
+                break
+        return sent
 
     def _queue_file(self, packet: Packet, address: Address) -> None:
         # File payloads may be binary. The endpoint identifies the session for
